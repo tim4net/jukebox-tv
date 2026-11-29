@@ -26,10 +26,16 @@
 
         <!-- The join screen (QR + code) is no longer the launcher: it is the
              lobby a live room is watched from, reached from the home screen.
-             Strip its launcher intent-filter the same way SplashActivity's is
-             stripped below. -->
+             It keeps its singleTask/landscape/theme: repeat navigations to
+             the lobby reuse the same instance (onNewIntent re-attaches to
+             the room) instead of stacking. Strip its launcher intent-filter
+             the same way SplashActivity's is stripped below. -->
         <activity
             android:name="net.tfour.jukebox.JukeboxJoinActivity"
+            android:launchMode="singleTask"
+            android:screenOrientation="landscape"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
+            tools:ignore="LockedOrientationActivity"
             tools:node="merge">
             <intent-filter tools:node="remove">
                 <action android:name="android.intent.action.MAIN" />

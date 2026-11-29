@@ -12,7 +12,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.MaterialTheme
 import androidx.compose.material.Text
 import androidx.compose.material.darkColors
@@ -39,6 +41,8 @@ import com.liskovsoft.smartyoutubetv2.common.R
  * focusable), arrow keys move focus between rows, OK activates. The first row
  * takes initial focus. No tv-foundation dependency: the tv-material alpha
  * needs Compose 1.5+, and this flavor stays on Compose 1.4.3 (Kotlin 1.8.10).
+ * The column scrolls, so every row stays reachable on a small screen
+ * (the 640x320 emulator shot shows only the first row without it).
  *
  * Stateless: the activity owns the room list and the status line and passes
  * them in; joining/creating/navigating all happen through the callbacks.
@@ -61,7 +65,7 @@ fun JukeboxHomeScreen(
                 .background(Color(0xFF121212))
                 .padding(horizontal = 64.dp, vertical = 48.dp)
         ) {
-            Column {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                 Text(
                     text = stringResource(R.string.jukebox_home_title),
                     fontSize = 48.sp,
