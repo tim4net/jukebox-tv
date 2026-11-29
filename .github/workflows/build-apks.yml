@@ -194,3 +194,11 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -camera-front none -no-snapshot-load
           disable-animations: true
           script: bash .github/scripts/emulator-smoke.sh
+
+      - name: Upload home screen screenshot
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: home-screen
+          path: home-screen.png
+          if-no-files-found: ignore

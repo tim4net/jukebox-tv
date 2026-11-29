@@ -11,6 +11,7 @@ import com.liskovsoft.smartyoutubetv2.common.app.presenters.PlaybackPresenter;
 
 import java.util.concurrent.CopyOnWriteArrayList;
 
+import net.tfour.jukebox.home.RecentRoomsStore;
 import okhttp3.OkHttpClient;
 
 /**
@@ -65,6 +66,10 @@ public final class JukeboxRoom {
                 mRoom = room;
                 mCode = code;
                 mJoinUrl = joinUrl;
+                // Home screen recents (TV home-menu PR 1): every room that
+                // becomes ready is a room the TV used — joins from the home
+                // screen and from the join screen alike. Deduped by the store.
+                mRecentRooms.add(room, code);
                 for (Listener listener : mListeners) {
                     listener.onRoomUpdated();
                 }
@@ -167,6 +172,8 @@ public final class JukeboxRoom {
     private volatile String mStatus;
     private volatile String mNowPlaying;
     private volatile boolean mPopupsEnabled;
+    /** Home screen recents, over the same prefs file as the room client. */
+    private final RecentRoomsStore mRecentRooms;
 
     public static JukeboxRoom instance(Context context) {
         JukeboxRoom room = sInstance;
@@ -190,6 +197,7 @@ public final class JukeboxRoom {
 
     JukeboxRoom(Context appContext, ClientFactory clientFactory, Executor executor) {
         mAppContext = appContext;
+        mRecentRooms = new RecentRoomsStore(new PrefsStore(appContext));
         mOrigin = appContext.getString(R.string.jukebox_origin);
         String token = appContext.getString(R.string.jukebox_bridge_token);
         mToken = token == null ? "" : token;

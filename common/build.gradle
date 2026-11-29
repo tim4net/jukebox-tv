@@ -13,6 +13,18 @@ android {
     buildToolsVersion project.properties.buildToolsVersion
     testOptions.unitTests.includeAndroidResources = true
 
+    // Jukebox home screen (Compose-for-TV, stjukebox flavor only).
+    buildFeatures {
+        compose true
+    }
+    composeOptions {
+        // Compose 1.4.3: last runtime for Kotlin 1.8.10 (compiler 1.4.3;
+        // 1.4.8 needs Kotlin 1.8.22). Versions live here, not in
+        // SharedModules/constants.gradle: that file is an upstream
+        // submodule and can't ride in this repo's PR.
+        kotlinCompilerExtensionVersion = '1.4.3'
+    }
+
     defaultConfig {
         minSdkVersion project.properties.minSdkVersion
         targetSdkVersion project.properties.targetSdkVersion
@@ -48,7 +60,11 @@ android {
         stbeta {}
         ststable {}
         // Jukebox: matchingFallbacks covers submodule deps (appupdatechecker2, youtubeapi) that lack this flavor
-        stjukebox { matchingFallbacks = ['ststable'] }
+        stjukebox {
+            // Compose libraries need minSdk 21 (same as the app module's stjukebox flavor).
+            minSdkVersion 21
+            matchingFallbacks = ['ststable']
+        }
         stfdroid {}
     }
 }
@@ -95,6 +111,12 @@ dependencies {
 
     // Jukebox join QR (join screen + playback badge). Flavor-only; other flavors don't compile it.
     stjukeboxImplementation 'com.google.zxing:core:3.3.3'
+
+    // Jukebox home screen (Compose-for-TV). Flavor-only; other flavors don't compile it.
+    stjukeboxImplementation platform('androidx.compose:compose-bom:2023.06.01')
+    stjukeboxImplementation 'androidx.compose.ui:ui'
+    stjukeboxImplementation 'androidx.compose.foundation:foundation'
+    stjukeboxImplementation 'androidx.compose.material:material'
 
     implementation 'androidx.work:work-runtime:' + workVersion
     implementation 'com.google.guava:guava:' + guavaVersion // Work library deps
