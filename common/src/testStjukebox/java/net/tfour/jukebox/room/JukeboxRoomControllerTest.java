@@ -7,6 +7,8 @@ import android.os.Looper;
 import com.liskovsoft.smartyoutubetv2.common.app.models.data.Video;
 import com.liskovsoft.smartyoutubetv2.common.app.models.playback.BasePlayerController;
 import com.liskovsoft.smartyoutubetv2.common.app.models.playback.JukeboxMode;
+import com.liskovsoft.smartyoutubetv2.common.app.models.playback.controllers.ErrorFixerController;
+import com.liskovsoft.smartyoutubetv2.common.app.models.playback.controllers.VideoLoaderController;
 import com.liskovsoft.smartyoutubetv2.common.app.presenters.PlaybackPresenter;
 import com.liskovsoft.smartyoutubetv2.common.app.views.PlaybackView;
 import com.liskovsoft.smartyoutubetv2.common.app.views.ViewManager;
@@ -42,7 +44,11 @@ import static org.junit.Assert.assertTrue;
  * event or by the engine release itself — except after "ended", which must never
  * replay. Each song is opened exactly once: a "play" message's resume check
  * never duplicates the load it just started, and a "state" snapshot alone never
- * opens a video (its "play" does). The player view is a recording dynamic proxy.
+ * opens a video (its "play" does). A room song whose format info fails to load
+ * gets at most two fresh reopens (finish the player, engine release, posted
+ * resume check) and is reported ended on the third failure; the count survives
+ * engine releases and resets on a successful load. The player view is a
+ * recording dynamic proxy.
  */
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 28)
@@ -370,6 +376,108 @@ public class JukeboxRoomControllerTest {
                 new IllegalStateException("fromNullable result is null"));
         assertEquals("only the third failure after the reset skips the song",
                 1, t.count("ended"));
+    }
+
+    /**
+     * The format-error counter lives on this process-lifetime controller, not
+     * on the engine: the reopen between two failures releases the engine and
+     * starts a new load, and neither may reset the count — or the song would
+     * be reopened forever and never skipped. One failure, then the engine
+     * release plus its fresh reopen (a new in-flight load), then a second
+     * failure must still not skip; the same once more, and only the third
+     * failure does.
+     */
+    @Test
+    public void formatErrorCounterSurvivesEngineRelease() throws Exception {
+        Shadows.shadowOf(Looper.getMainLooper()).idle(); // settle the setUp "play" posting (its openVideo)
+        List<String> opened = new ArrayList<>();
+        registerOpenRecorder(opened); // every openVideo from here on is a reopen
+
+        controller.onFormatInfoError(Video.from(V1),
+                new IllegalStateException("fromNullable result is null"));
+        assertEquals("a single failure must not skip the song", 0, t.count("ended"));
+
+        // The fresh reopen: finishing the player releases the engine, whose
+        // posted resume check opens the room song again (new activity/engine).
+        controller.onEngineReleased();
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+        assertEquals("the release must reopen the room song exactly once",
+                java.util.Arrays.asList(V1), opened);
+        controller.onNewVideo(Video.from(V1)); // that reopen's load is in flight
+        controller.onFormatInfoError(Video.from(V1),
+                new IllegalStateException("fromNullable result is null"));
+        assertEquals("the counter must survive the engine release and the in-flight load",
+                0, t.count("ended"));
+
+        controller.onEngineReleased();
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+        assertEquals("the second release must reopen the room song exactly once more",
+                java.util.Arrays.asList(V1, V1), opened);
+        controller.onNewVideo(Video.from(V1));
+        controller.onFormatInfoError(Video.from(V1),
+                new IllegalStateException("fromNullable result is null"));
+        assertEquals("only the third failure - across engine generations - must skip the song",
+                1, t.count("ended"));
+        assertEquals("every failure must finish the player", 3, countCalls("finishReally"));
+    }
+
+    /**
+     * The original silent loop: ErrorFixer's stock recovery for a format-info
+     * failure reloads the same video in the same engine, which replays the
+     * same deterministic failure forever (gazebo 2026-11-20, every ~3s until
+     * Back). While a room song is set, ErrorFixer must stand down — never a
+     * same-engine reloadVideo() — and the room controller's fresh reopen must
+     * still run. Driven through the presenter's event bus, exactly like
+     * VideoLoaderController's loadFormatInfo error path does. A trailing
+     * control (no room song set) proves the recorder is live: the stock path
+     * does reload.
+     */
+    @Test
+    public void formatErrorWhileRoomSongSetDoesNotReloadInSameEngine() throws Exception {
+        ErrorFixerController errorFixer = presenter.getController(ErrorFixerController.class);
+        assertNotNull("the presenter must have the stock error fixer", errorFixer);
+        // Every same-engine reload ErrorFixer asks the loader for. The real
+        // reloadVideo() is a no-op unless getPlayer().isEngineInitialized()
+        // (false for the proxy view) and otherwise only posts a delayed
+        // onNewVideo(getVideo()) (then loadFormatInfo, i.e. network): the call
+        // itself is unobservable there, so a recording subclass stands in for
+        // it. Set by reflection because onInit() never runs in this harness
+        // (the field is null) and would resolve the presenter's real loader,
+        // not this one.
+        final List<String> reloads = new ArrayList<>();
+        VideoLoaderController loader = new VideoLoaderController() {
+            @Override
+            public void reloadVideo() {
+                reloads.add("reloadVideo");
+            }
+        };
+        loader.setMainController(presenter);
+        Field loaderField = ErrorFixerController.class.getDeclaredField("mVideoLoaderController");
+        loaderField.setAccessible(true);
+        loaderField.set(errorFixer, loader);
+
+        // Realism only: the engine was loading the room song (neither path
+        // under test reads getVideo()).
+        setPresenterVideo(Video.from(V1));
+        assertTrue("precondition: a room song is set", JukeboxMode.isSongSet());
+        playerCalls.clear();
+
+        // The exact call VideoLoaderController.loadFormatInfo's error path makes.
+        presenter.onFormatInfoError(Video.from(V1),
+                new IllegalStateException("fromNullable result is null"));
+
+        assertEquals("a same-engine reload must never be requested while a room song is set",
+                0, reloads.size());
+        assertTrue("the room controller must still finish the player for a fresh reopen: " + playerCalls,
+                playerCalls.contains("finishReally"));
+        assertEquals("a single failure must not skip the song", 0, t.count("ended"));
+
+        // Control: the recorder is live — the same failure with no room song
+        // set does go through the stock same-engine reload.
+        JukeboxMode.setSongSet(false);
+        presenter.onFormatInfoError(Video.from(V1),
+                new IllegalStateException("fromNullable result is null"));
+        assertEquals("without a room song the stock recovery must reload", 1, reloads.size());
     }
 
     private int countCalls(String name) {
