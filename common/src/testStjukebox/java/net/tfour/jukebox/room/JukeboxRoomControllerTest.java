@@ -224,8 +224,14 @@ public class JukeboxRoomControllerTest {
         assertEquals(java.util.Arrays.asList(V2), opened); // ...exactly once (no back-to-back duplicate load)
     }
 
+    /**
+     * 2505 (the 2504 gazebo failure): the song ends and the next song arrives as
+     * a "state" snapshot — before its "play" (bridge order) or with no play at
+     * all (a TV that is not a bridge). The snapshot opens it into the stopped
+     * player at once, and the later "play" must not open it a second time.
+     */
     @Test
-    public void stateForNextSongAfterEndedWaitsForItsPlayAndOpensOnce() throws Exception {
+    public void stateForNextSongAfterEndedOpensAtOnceAndItsPlayDoesNotDuplicate() throws Exception {
         JukeboxRoomController wired = presenter.getController(JukeboxRoomController.class);
         assertNotNull(wired);
         wired.onInit();
@@ -242,13 +248,13 @@ public class JukeboxRoomControllerTest {
         Shadows.shadowOf(Looper.getMainLooper()).idle();
         assertEquals("the ended song must not block the snapshot's live id", V2, room.getCurrentVideoId());
         assertTrue(room.isSongFromState());
-        assertEquals("a snapshot alone must not open the video", V1, presenter.getVideo().videoId);
-        assertTrue(opened.isEmpty());
+        assertEquals("the snapshot must open into the stopped player", V2, presenter.getVideo().videoId);
+        assertEquals(java.util.Arrays.asList(V2), opened);
 
         t.msg(JukeboxRoomClientTest.play("s2", V2)); // the song's own "play" message
         Shadows.shadowOf(Looper.getMainLooper()).idle();
         assertEquals(V2, presenter.getVideo().videoId);
-        assertEquals(java.util.Arrays.asList(V2), opened); // opened exactly once
+        assertEquals("exactly one open, whichever came first", java.util.Arrays.asList(V2), opened);
     }
 
     /**

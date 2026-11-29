@@ -103,17 +103,25 @@ public final class JukeboxRoom {
                     // above and the launch). A player that has not attached yet is
                     // still a normal pending load.
                     PlaybackPresenter presenter = PlaybackPresenter.instance(mAppContext);
-                    long posMs = getRoomPositionMs(videoId);
-                    if (posMs >= 0) {
-                        JukeboxLog.i(LOG_TAG, "play " + videoId + ": opening at the room position "
-                                + posMs + "ms (snapshot startedAt + server time elapsed)");
-                        presenter.openVideo(videoId, false, posMs, false);
+                    JukeboxRoomController controller = presenter.getController(JukeboxRoomController.class);
+                    // 2505: the song's "state" snapshot (which the server sends
+                    // before the bridge's "play") already opens it when the player
+                    // is stopped. Opening the same video again would cancel that
+                    // load — exactly once, whichever came first.
+                    if (controller != null && controller.isRoomSongOnItsWay(videoId)) {
+                        JukeboxLog.i(LOG_TAG, "play " + videoId
+                                + ": already loading/loaded from its state snapshot (no second openVideo)");
                     } else {
-                        presenter.openVideo(videoId);
+                        long posMs = getRoomPositionMs(videoId);
+                        if (posMs >= 0) {
+                            JukeboxLog.i(LOG_TAG, "play " + videoId + ": opening at the room position "
+                                    + posMs + "ms (snapshot startedAt + server time elapsed)");
+                            presenter.openVideo(videoId, false, posMs, false);
+                        } else {
+                            presenter.openVideo(videoId);
+                        }
                     }
                     if (!JukeboxForeground.isAppInForeground()) {
-                        JukeboxRoomController controller =
-                                presenter.getController(JukeboxRoomController.class);
                         if (controller != null) {
                             controller.clearLoadThatNeverStarted();
                         }
@@ -439,6 +447,15 @@ public final class JukeboxRoom {
             return null;
         }
         return client.getCurrentVideoId();
+    }
+
+    /** Song id of the song the room currently wants playing, or null when none. */
+    public String getCurrentSongId() {
+        JukeboxRoomClient client = mClient;
+        if (client == null || !mActive) {
+            return null;
+        }
+        return client.getCurrentSongId();
     }
 
     /**

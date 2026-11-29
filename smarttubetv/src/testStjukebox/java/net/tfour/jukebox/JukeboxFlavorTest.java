@@ -34,7 +34,7 @@ public class JukeboxFlavorTest {
     public void versionCodeIsTheFlavorOverride() throws Exception {
         // Build 2506: the stjukebox flavor carries its own versionCode,
         // matching defaultConfig's 2506 (2505 is PR #57's stopped-player
-        // recovery, still unmerged). Other flavors stay unaffected.
+        // recovery, now on jukebox-p0-tv). Other flavors stay unaffected.
         assertEquals(2506, RuntimeEnvironment.getApplication().getPackageManager()
                 .getPackageInfo(RuntimeEnvironment.getApplication().getPackageName(), 0).versionCode);
     }

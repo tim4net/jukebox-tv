@@ -352,32 +352,44 @@ public class JukeboxResumeAfterReturnTest {
         relaunched.pause().stop().destroy();
     }
 
-    // ---- original snapshot purpose kept ----
+    // ---- 2505: a snapshot opens its song whenever nothing plays it ----
 
+    /**
+     * 2505 rule, replacing the 2466 wait: a fresh foreground snapshot opens its
+     * song whenever nothing plays it. A TV that is not a bridge never gets a
+     * "play" for the song — the 2504 gazebo froze exactly on that wait. The
+     * song's own "play" (bridge order: state, then play) finds the load on its
+     * way and does not open it a second time.
+     */
     @Test
-    public void freshForegroundSnapshotStillWaitsForItsOwnPlay() throws Exception {
+    public void freshForegroundSnapshotOpensWhenNothingPlaysAndItsPlayDoesNotDuplicate() throws Exception {
         ActivityController<Activity> join = joinScreenOnTop();
         Shadows.shadowOf(Looper.getMainLooper()).idle();
 
-        // A fresh snapshot arriving in the FOREGROUND (no return, no via, no
-        // deferred resume) must not open anything before the song's own play.
+        // A fresh snapshot arriving in the FOREGROUND with an idle player.
         t.msg("{\"t\":\"state\",\"room\":\"room1\",\"nowPlaying\":null,\"queue\":[],\"listeners\":1}");
         Shadows.shadowOf(Looper.getMainLooper()).idle();
         t.msg(JukeboxRoomClientTest.state("s2", V2));
         Shadows.shadowOf(Looper.getMainLooper()).idle();
 
         assertTrue("the snapshot must be snapshot-sourced", room.isSongFromState());
-        assertTrue("the snapshot alone must not open the video: " + opened, opened.isEmpty());
-        assertNull("nothing may be launched by a snapshot alone",
+        assertEquals("the snapshot must open its song into the idle player", V2, presenter.getVideo().videoId);
+        assertEquals("exactly one open", java.util.Arrays.asList(V2), opened);
+        assertNotNull("PlaybackActivity must be started for the room song",
                 Shadows.shadowOf(app()).getNextStartedActivity());
-        assertTrue("the wait must be logged",
+        assertTrue("the stop must be named",
+                logged("JukeboxPopup", "player stopped/ended/released, opening snapshot-sourced room song " + V2));
+        assertFalse("no snapshot-wait line may keep the room silent",
                 logged("JukeboxPopup", "waiting for its own play"));
 
-        // The song's own "play" message opens it — exactly once.
+        // The song's own "play" message — exactly once, not a second load.
         t.msg(JukeboxRoomClientTest.play("s2", V2));
         Shadows.shadowOf(Looper.getMainLooper()).idle();
-        assertEquals("the song's own play must open it", V2, presenter.getVideo().videoId);
-        assertEquals(java.util.Arrays.asList(V2), opened);
+        assertEquals(V2, presenter.getVideo().videoId);
+        assertEquals("the play must not cancel the snapshot's load with a second open",
+                java.util.Arrays.asList(V2), opened);
+        assertTrue("the dedupe must be logged",
+                logged("JukeboxRoom", "already loading/loaded from its state snapshot"));
 
         join.pause().stop().destroy();
     }

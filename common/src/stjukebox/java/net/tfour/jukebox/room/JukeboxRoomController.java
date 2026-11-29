@@ -79,6 +79,8 @@ public class JukeboxRoomController extends BasePlayerController implements Jukeb
     private String mLastResumeLog;
     /** Room videoId whose "ended" was already reported; never auto-reopened. */
     private String mEndedVideoId;
+    /** Song id of {@link #mEndedVideoId}, so a replay of the same video as a new song still opens. */
+    private String mEndedSongId;
     /** VideoId whose load is in flight (seen in onNewVideo, not yet onVideoLoaded). */
     private String mLoadingVideoId;
     /** {@link SystemClock#elapsedRealtime()} when {@link #mLoadingVideoId} was set; 0 while none. */
@@ -104,6 +106,51 @@ public class JukeboxRoomController extends BasePlayerController implements Jukeb
      * load makes it moot.
      */
     private final Runnable mResumeCheck = this::maybeResumeRoomSong;
+
+    /**
+     * Watchdog period (build 2505). While a room song is set the controller
+     * checks every few seconds that the player really plays it. Nina's gazebo
+     * run of 2504 froze with the player STOPPED at 267005 ms and no event of
+     * any kind reaching the controller — a silent player must be detected from
+     * the player's own state, not from callbacks that may never come.
+     */
+    static final long WATCHDOG_PERIOD_MS = 5_000L;
+    /**
+     * A playhead that stays on the same position for this long while the
+     * player is not stopped is a frozen player (speed 0, black video).
+     */
+    static final long WATCHDOG_FROZEN_MS = 10_000L;
+    /**
+     * Watchdog reopens allowed per room song. A stall is bounded: a song that
+     * stops again after every reopen must not reopen forever (the server's
+     * own timer still advances the room). The budget resets when the song is
+     * seen playing with a moving playhead, or when the room moves on.
+     */
+    static final int MAX_WATCHDOG_REOPENS = 2;
+    /**
+     * Consecutive ticks the player must be silent (not playing, not paused)
+     * before the watchdog reopens. The view interface exposes no buffering
+     * signal, so one tick of confirmation keeps a transient mid-song buffer
+     * from being reopened.
+     */
+    static final int WATCHDOG_CONFIRM_TICKS = 2;
+
+    private final Runnable mWatchdog = this::runWatchdog;
+    /** True while {@link #mWatchdog} is posted on the handler. */
+    private boolean mWatchdogScheduled;
+    /** Consecutive ticks the player was found silent (see {@link #WATCHDOG_CONFIRM_TICKS}). */
+    private int mWatchdogIdleTicks;
+    /** Room videoId / position / time of the last playhead sample (frozen-playhead check). */
+    private String mWatchdogSampleVideoId;
+    private long mWatchdogSamplePosMs;
+    private long mWatchdogSampleAtMs;
+    /** Room videoId the watchdog budget applies to, and reopens spent on it. */
+    private String mWatchdogBudgetVideoId;
+    private int mWatchdogReopens;
+    /** Room videoId whose exhausted watchdog budget was already logged (spam guard). */
+    private String mWatchdogBudgetLoggedVideoId;
+    /** True while the next openRoomVideo dispatch was caused by the watchdog (budget accounting). */
+    private boolean mWatchdogReopenPending;
 
     private final Runnable mHeartbeat = new Runnable() {
         @Override
@@ -153,6 +200,7 @@ public class JukeboxRoomController extends BasePlayerController implements Jukeb
         updatePopupOverlay();
         maybeResumeRoomSong();
         ensureRoomSongPlaying();
+        ensureWatchdog();
     }
 
     @Override
@@ -183,6 +231,7 @@ public class JukeboxRoomController extends BasePlayerController implements Jukeb
         if (!JukeboxRoom.isRoomActive()) {
             return;
         }
+        ensureWatchdog(); // a loaded room song is exactly what the watchdog guards
         ensureJoinBadge();
         Context ctx = getContext();
         if (ctx == null) {
@@ -201,6 +250,7 @@ public class JukeboxRoomController extends BasePlayerController implements Jukeb
         } else if (roomVideoId.equals(loadedId)) {
             resetReopen();
             mEndedVideoId = null; // the room video is (again) the loaded one
+            mEndedSongId = null;
             mResumeAfterReturn = false; // the room song really plays: no return resume pending
             rememberProgress(loadedId, player != null ? player.getPositionMs() : -1L);
         } else if (!JukeboxForeground.isAppInForeground()) {
@@ -328,6 +378,16 @@ public class JukeboxRoomController extends BasePlayerController implements Jukeb
             dismissPopupOverlay();
             return;
         }
+        // 2505: the engine just stopped. Whether or not this end is reported,
+        // the idle check runs again once the end has settled — the room may
+        // already be on the next song (its snapshot arrived while the previous
+        // song was still playing, which the check must not interrupt), and a
+        // stopped player must load that song now instead of waiting for the
+        // next room broadcast. The check itself refuses a song whose end was
+        // reported and a load still in flight, so a spurious end reopens
+        // nothing (issue #25). Cancelled by onNewVideo/onVideoLoaded.
+        handler().removeCallbacks(mResumeCheck);
+        handler().post(mResumeCheck);
         // ExoPlayer reports onPlayEnd for a period transition during reopen/reload
         // while the playhead is still mid-song (issue #25). Sending "ended" then
         // makes the server drop the song. Only a real end of the current room
@@ -356,6 +416,7 @@ public class JukeboxRoomController extends BasePlayerController implements Jukeb
         // Playback of the room song is over: drop any pop-up bubbles.
         dismissPopupOverlay();
         mEndedVideoId = videoId;
+        mEndedSongId = room != null ? room.getCurrentSongId() : null;
         if (room != null) {
             room.songEnded(videoId, positionMs);
         }
@@ -384,6 +445,7 @@ public class JukeboxRoomController extends BasePlayerController implements Jukeb
     @Override
     public void onEngineReleased() {
         stopHeartbeat();
+        stopWatchdog(); // no engine to poll; the idle check below owns this case
         setLoadedVideoId(null);
         mLoadingVideoId = null;
         mLoadingSinceMs = 0L;
@@ -454,6 +516,7 @@ public class JukeboxRoomController extends BasePlayerController implements Jukeb
                     + " fresh reopens for room song " + roomVideoId
                     + ": reporting ended so the room advances");
             mEndedVideoId = item.videoId;
+            mEndedSongId = room != null ? room.getCurrentSongId() : null;
             room.songEnded(item.videoId);
         } else {
             JukeboxLog.i(LOG_TAG, "format info failed after " + MAX_FORMAT_ERROR_REOPENS
@@ -504,6 +567,7 @@ public class JukeboxRoomController extends BasePlayerController implements Jukeb
         // Badge does not show the now-playing title.
         updatePopupOverlay();
         maybeResumeRoomSong();
+        ensureWatchdog();
     }
 
     @Override
@@ -591,6 +655,14 @@ public class JukeboxRoomController extends BasePlayerController implements Jukeb
      * player tick (-1: neither).
      */
     private void openRoomVideo(String roomVideoId, String reason, long posMs) {
+        if (mWatchdogReopenPending) {
+            // Charged here, where the open really happens (maybeResumeRoomSong may
+            // still have refused it).
+            mWatchdogReopens++;
+            mWatchdogReopenPending = false;
+        }
+        resetWatchdogSample();
+        mWatchdogIdleTicks = 0; // the reopen's load gets its own confirmation window
         JukeboxLog.i(LOG_TAG, reason + ": opening exact room videoId " + roomVideoId
                 + " (attempt " + mReopenAttempts + ", posMs=" + posMs + ")");
         mLastResumeLog = null; // the next decision may repeat a line: log it fresh
@@ -684,6 +756,9 @@ public class JukeboxRoomController extends BasePlayerController implements Jukeb
 
     /** @param via caller context for the decision logs (e.g. the join screen retry), or null. */
     private boolean maybeResumeRoomSong(String via) {
+        // A "watchdog" caller has already established that the loaded room song
+        // is stopped or frozen (see runWatchdog); its guards differ below.
+        boolean viaWatchdog = via != null && via.startsWith("watchdog");
         if (!JukeboxRoom.isRoomActive()) {
             logResume(via, "resume skipped: room inactive (no room to resume)");
             return false;
@@ -703,24 +778,34 @@ public class JukeboxRoomController extends BasePlayerController implements Jukeb
             if (hasLiveEngine() && mLoadedVideoId.equals(roomVideoId)) {
                 // The room's current song is really loaded in a live player: the
                 // release never happened (or a new engine loaded it again).
-                mResumeAfterReturn = false;
-                logResume(via, "resume skipped: room song "
-                        + mLoadedVideoId + " loaded in a live player");
-                return false;
+                // 2505: except for the watchdog, which only asks when that loaded
+                // song is stopped or frozen — "loaded" is not "playing" (Nina's
+                // 2504 run: loaded, STOPPED, silent). Its own tick already ruled
+                // out a deliberate pause and a load in flight, and confirmed
+                // the stop on two consecutive ticks.
+                if (!viaWatchdog) {
+                    mResumeAfterReturn = false;
+                    logResume(via, "resume skipped: room song "
+                            + mLoadedVideoId + " loaded in a live player");
+                    return false;
+                }
+                logResume(via, "resume: room song " + mLoadedVideoId
+                        + " is loaded in a live player but not playing (watchdog)");
+            } else {
+                // Stale marker: the engine was released (Home) or the room moved on to
+                // another song while the app sat backgrounded — the player view and
+                // the presenter's video keep the old song's id long after the release,
+                // so the marker alone must never read as "already playing" (build
+                // 2467: every re-entry check silently returned here, no player ever
+                // opened and the room stayed silent).
+                logResume(via, "resume: loaded marker " + mLoadedVideoId + " is stale ("
+                        + (hasLiveEngine() ? "room song changed" : "engine released/no live player")
+                        + "): resuming the room song");
+                setLoadedVideoId(null);
+                mLoadingVideoId = null;
+                mLoadingSinceMs = 0L;
+                resetReopen();
             }
-            // Stale marker: the engine was released (Home) or the room moved on to
-            // another song while the app sat backgrounded — the player view and
-            // the presenter's video keep the old song's id long after the release,
-            // so the marker alone must never read as "already playing" (build
-            // 2467: every re-entry check silently returned here, no player ever
-            // opened and the room stayed silent).
-            logResume(via, "resume: loaded marker " + mLoadedVideoId + " is stale ("
-                    + (hasLiveEngine() ? "room song changed" : "engine released/no live player")
-                    + "): resuming the room song");
-            setLoadedVideoId(null);
-            mLoadingVideoId = null;
-            mLoadingSinceMs = 0L;
-            resetReopen();
         }
         if (!JukeboxForeground.isAppInForeground()) {
             // The song opens when the user returns; only state has been updated.
@@ -739,7 +824,7 @@ public class JukeboxRoomController extends BasePlayerController implements Jukeb
             logResume(via, "resume skipped: idle room (no current song)");
             return false;
         }
-        if (roomVideoId.equals(mEndedVideoId)) {
+        if (isEndedSong(room, roomVideoId)) {
             logResume(via, "resume skipped: room song " + roomVideoId
                     + " already ended and was reported");
             return false;
@@ -762,21 +847,30 @@ public class JukeboxRoomController extends BasePlayerController implements Jukeb
             mLoadingVideoId = null;
             mLoadingSinceMs = 0L;
         }
-        if (room.isSongFromState()) {
-            if (via == null && !mResumeAfterReturn) {
-                // Fresh foreground snapshot (initial join / live player): the
-                // song's own "play" message stays the only instruction to open
-                // its video (2466 rule, unchanged).
-                logResume(via, "resume deferred: song id came from a state snapshot,"
-                        + " waiting for its own play");
-                return false;
+        boolean snapshotSourced = room.isSongFromState();
+        // 2505 rule: a state snapshot may open its song whenever the player is
+        // not audible (STOPPED/ENDED, released, or never loaded). The 2466
+        // deferral stays only for a song that is really playing: the room's
+        // snapshot can run ahead of the TV (a host skip) while the TV still
+        // plays the previous song, and that song must play out.
+        if (snapshotSourced && via == null && !mResumeAfterReturn && isPlayerAudible()) {
+            logResume(via, "resume deferred: song id came from a state snapshot,"
+                    + " waiting for its own play");
+            return false;
+        }
+        if (snapshotSourced) {
+            if (viaWatchdog) {
+                logResume(via, "watchdog: reopening snapshot-sourced room song " + roomVideoId);
+            } else if (via != null || mResumeAfterReturn) {
+                // 2470 resume-after-return (join screen re-entry/retry ticks, or a
+                // resume that was deferred while the app was backgrounded or over an
+                // engine release): the app is in the foreground now, a room song is
+                // active and nothing live plays it — open it directly instead of
+                // keeping the returned app stuck on the join screen (2469 steps 2/3).
+                logResume(via, "resume after return: opening snapshot-sourced room song " + roomVideoId);
+            } else {
+                logResume(via, "resume: player stopped/ended/released, opening snapshot-sourced room song " + roomVideoId);
             }
-            // 2470 resume-after-return (join screen re-entry/retry ticks, or a
-            // resume that was deferred while the app was backgrounded or over an
-            // engine release): the app is in the foreground now, a room song is
-            // active and nothing live plays it — open it directly instead of
-            // keeping the returned app stuck on the join screen (2469 steps 2/3).
-            logResume(via, "resume after return: opening snapshot-sourced room song " + roomVideoId);
             mResumeAfterReturn = false;
         } else {
             mResumeAfterReturn = false; // play-sourced song: no return resume pending
@@ -810,10 +904,248 @@ public class JukeboxRoomController extends BasePlayerController implements Jukeb
         return player != null && player.isEngineInitialized();
     }
 
+    /**
+     * True while the room's song is the one whose end was already reported.
+     * Scoped by song id (2505): a host may queue the same video again as a NEW
+     * song, and on a TV that is not a bridge the snapshot is the only
+     * instruction — a videoId-only match would swallow the replay. An unknown
+     * song id on either side keeps the old videoId-only rule.
+     */
+    private boolean isEndedSong(JukeboxRoom room, String roomVideoId) {
+        if (!roomVideoId.equals(mEndedVideoId)) {
+            return false;
+        }
+        String songId = room != null ? room.getCurrentSongId() : null;
+        return songId == null || mEndedSongId == null || songId.equals(mEndedSongId);
+    }
+
     /** True while the in-flight load marker is young enough to still be a real load. */
     private boolean isLoadInFlight() {
         long since = mLoadingSinceMs;
         return since != 0L && SystemClock.elapsedRealtime() - since <= LOAD_IN_FLIGHT_TIMEOUT_MS;
+    }
+
+    /**
+     * True while the room's videoId is already on its way to the player: a
+     * young in-flight load, or loaded in a live engine. Since 2505 a "state"
+     * snapshot opens its song when the player is stopped, so the bridge order
+     * (state, then play) can find that open already running — the play must
+     * not cancel it by opening the same video again.
+     */
+    boolean isRoomSongOnItsWay(String videoId) {
+        if (videoId == null) {
+            return false;
+        }
+        if (videoId.equals(mLoadingVideoId) && isLoadInFlight()) {
+            return true;
+        }
+        return videoId.equals(mLoadedVideoId) && hasLiveEngine();
+    }
+
+    /**
+     * True while a live engine really plays (ExoPlayer {@code isPlaying()}:
+     * READY with playWhenReady — false once STOPPED/ENDED, buffering or
+     * paused). The only state in which the room must not touch the player.
+     */
+    private boolean isPlayerAudible() {
+        PlaybackView player = getPlayer();
+        return player != null && player.isEngineInitialized() && player.isPlaying();
+    }
+
+    /**
+     * True while the player is deliberately paused: the host paused this room
+     * song ({@link JukeboxRoom#isSnapshotPaused}), or the room's own song sits
+     * loaded in a live engine with playWhenReady false (the TV's pause key —
+     * ExoPlayer keeps playWhenReady true through ENDED and {@code stop()}, so
+     * a stopped player never reads as paused). A pause is not a stall — the
+     * watchdog leaves it alone. A reopen pauses the player itself before the
+     * load ({@link #openRoomVideo}), so with no song loaded (or a load marker
+     * present) playWhenReady false is never a user's pause.
+     */
+    private boolean isPlayerPaused(JukeboxRoom room, String roomVideoId) {
+        if (room.isSnapshotPaused(roomVideoId)) {
+            return true;
+        }
+        PlaybackView player = getPlayer();
+        return mLoadedVideoId != null
+                && !roomVideoId.equals(mLoadingVideoId)
+                && player != null && player.isEngineInitialized() && !player.getPlayWhenReady();
+    }
+
+    /**
+     * Arms the watchdog (build 2505) while a room song is set, disarm it
+     * otherwise. Called on view resume and on every room state change; the
+     * tick itself re-arms it, so one call is enough to start the loop.
+     */
+    private void ensureWatchdog() {
+        Context ctx = getContext();
+        String roomVideoId = ctx != null && JukeboxRoom.isRoomActive()
+                ? JukeboxRoom.instance(ctx).getCurrentVideoId() : null;
+        if (roomVideoId == null) {
+            stopWatchdog();
+            return;
+        }
+        if (!roomVideoId.equals(mWatchdogBudgetVideoId)) {
+            resetWatchdogBudget(roomVideoId);
+        }
+        if (mWatchdogSampleVideoId == null && isPlayerAudible()) {
+            // Baseline for the frozen-playhead check taken when the loop is
+            // armed, so "unchanged for 10 s" counts from the last real
+            // movement — not from the first tick after it.
+            samplePlayhead(roomVideoId);
+        }
+        scheduleWatchdog();
+    }
+
+    private void scheduleWatchdog() {
+        if (mWatchdogScheduled) {
+            return;
+        }
+        mWatchdogScheduled = true;
+        handler().postDelayed(mWatchdog, WATCHDOG_PERIOD_MS);
+    }
+
+    private void stopWatchdog() {
+        if (mHandler != null) {
+            mHandler.removeCallbacks(mWatchdog);
+        }
+        mWatchdogScheduled = false;
+        resetWatchdogSample();
+    }
+
+    private void resetWatchdogBudget(String roomVideoId) {
+        mWatchdogBudgetVideoId = roomVideoId;
+        mWatchdogReopens = 0;
+        mWatchdogBudgetLoggedVideoId = null;
+        mWatchdogIdleTicks = 0;
+        resetWatchdogSample();
+    }
+
+    private void resetWatchdogSample() {
+        mWatchdogSampleVideoId = null;
+        mWatchdogSamplePosMs = 0L;
+        mWatchdogSampleAtMs = 0L;
+    }
+
+    /**
+     * Watchdog tick (every {@link #WATCHDOG_PERIOD_MS} while a room song is
+     * set). Nina's gazebo run of 2504: the song ended at 267005 ms, the room
+     * advanced, and nothing ever loaded the next song — no callback reached
+     * this controller again. So the player's own state is polled instead:
+     * <ul>
+     *   <li>audible with a moving playhead: healthy;</li>
+     *   <li>audible but the playhead has not moved for {@link #WATCHDOG_FROZEN_MS}:
+     *       frozen player (speed 0, black video) — reopen;</li>
+     *   <li>not audible and not paused (STOPPED/ENDED, engine released, or a
+     *       room song that is not the loaded one): reopen, unless the end of
+     *       this very song was already reported (the server advances the
+     *       room) or its load is still in flight.</li>
+     * </ul>
+     * A reopen goes through {@link #maybeResumeRoomSong} (all its guards
+     * apply) and is bounded by {@link #MAX_WATCHDOG_REOPENS} per room song:
+     * a song that stops again after every reopen must not reopen forever.
+     */
+    private void runWatchdog() {
+        mWatchdogScheduled = false;
+        Context ctx = getContext();
+        String roomVideoId = ctx != null && JukeboxRoom.isRoomActive()
+                ? JukeboxRoom.instance(ctx).getCurrentVideoId() : null;
+        if (ctx == null || roomVideoId == null) {
+            resetWatchdogSample();
+            return; // idle room: the next room state change re-arms the loop
+        }
+        scheduleWatchdog();
+        JukeboxRoom room = JukeboxRoom.instance(ctx);
+        if (mSuppressReports || isEndedSong(room, roomVideoId)) {
+            resetWatchdogSample();
+            return; // end already reported: the server advances the room
+        }
+        if (!roomVideoId.equals(mWatchdogBudgetVideoId)) {
+            resetWatchdogBudget(roomVideoId);
+        }
+        String reason;
+        if (isPlayerAudible()) {
+            mWatchdogIdleTicks = 0;
+            reason = frozenReason(roomVideoId);
+        } else if (isPlayerPaused(room, roomVideoId)
+                || (roomVideoId.equals(mLoadingVideoId) && isLoadInFlight())) {
+            mWatchdogIdleTicks = 0;
+            resetWatchdogSample(); // paused on purpose, or the load is still on its way
+            return;
+        } else {
+            resetWatchdogSample();
+            // The view interface has no buffering signal (ExoPlayer isBuffering
+            // is not exposed), so a stop is confirmed on a second tick: a
+            // transient mid-song buffer must never be reopened.
+            if (++mWatchdogIdleTicks < WATCHDOG_CONFIRM_TICKS) {
+                return;
+            }
+            reason = roomVideoId.equals(mLoadedVideoId)
+                    ? "player stopped on the room song"
+                    : "room song not loaded and the player is idle";
+        }
+        reopenFromWatchdog(roomVideoId, reason);
+    }
+
+    /**
+     * @return null while the loaded song plays (the playhead moved since the
+     *         last sample, or this is the first sample), else why the player
+     *         is frozen.
+     */
+    private String frozenReason(String roomVideoId) {
+        PlaybackView player = getPlayer();
+        long posMs = player.getPositionMs();
+        long now = SystemClock.elapsedRealtime();
+        if (!roomVideoId.equals(mWatchdogSampleVideoId) || posMs != mWatchdogSamplePosMs) {
+            samplePlayhead(roomVideoId, posMs, now);
+            return null;
+        }
+        long stuckMs = now - mWatchdogSampleAtMs;
+        if (stuckMs < WATCHDOG_FROZEN_MS) {
+            return null;
+        }
+        return "position frozen at " + posMs + "ms for " + stuckMs + "ms";
+    }
+
+    private void samplePlayhead(String roomVideoId) {
+        PlaybackView player = getPlayer();
+        if (player == null) {
+            return;
+        }
+        samplePlayhead(roomVideoId, player.getPositionMs(), SystemClock.elapsedRealtime());
+    }
+
+    private void samplePlayhead(String roomVideoId, long posMs, long now) {
+        mWatchdogSampleVideoId = roomVideoId;
+        mWatchdogSamplePosMs = posMs;
+        mWatchdogSampleAtMs = now;
+    }
+
+    private void reopenFromWatchdog(String roomVideoId, String reason) {
+        if (reason == null) {
+            return; // healthy
+        }
+        if (!JukeboxForeground.isAppInForeground()) {
+            // Nothing may launch over what the user watches (issue #3); the
+            // resume-on-return paths own the backgrounded case.
+            return;
+        }
+        if (mWatchdogReopens >= MAX_WATCHDOG_REOPENS) {
+            if (!roomVideoId.equals(mWatchdogBudgetLoggedVideoId)) {
+                JukeboxLog.i(LOG_TAG, "watchdog: reopen budget exhausted for " + roomVideoId
+                        + " (" + reason + "): waiting for the room");
+                mWatchdogBudgetLoggedVideoId = roomVideoId;
+            }
+            return;
+        }
+        JukeboxLog.i(LOG_TAG, "watchdog: " + reason + " (reopen " + (mWatchdogReopens + 1)
+                + "/" + MAX_WATCHDOG_REOPENS + " for " + roomVideoId + ")");
+        mWatchdogReopenPending = true;
+        try {
+            maybeResumeRoomSong("watchdog");
+        } finally {
+            mWatchdogReopenPending = false;
+        }
     }
 
     /**

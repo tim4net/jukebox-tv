@@ -211,16 +211,21 @@ public class JukeboxColdStartRoomPositionTest {
         // a cold app joining now must open it AT the room's position, not at 0.
         long serverNow = System.currentTimeMillis();
         snapshot("s1", V1, serverNow - ROOM_POS_MS, serverNow, false, null, DURATION_MS);
-        assertEquals("the snapshot song must be adopted (play still awaited)", V1, room.getCurrentVideoId());
+        assertEquals("the snapshot song must be adopted", V1, room.getCurrentVideoId());
         assertTrue(room.isSongFromState());
+        assertEquals("2505: a foreground snapshot opens its song into a player that is not playing",
+                java.util.Arrays.asList(V1), opened);
 
         coldPlay("s1", V1);
-        assertEquals("the room song must open exactly once", java.util.Arrays.asList(V1), opened);
+        assertEquals("the song's own play must not open it a second time",
+                java.util.Arrays.asList(V1), opened);
+        assertTrue("the play dedupes against the snapshot's open",
+                logged("JukeboxRoom", "already loading/loaded from its state snapshot"));
         long posMs = presenter.getVideo().pendingPosMs;
         assertTrue("must seek to the room position (got " + posMs + "ms)",
                 posMs >= ROOM_POS_MS && posMs <= ROOM_POS_MS + 5_000);
         assertTrue("the room-position open must be logged",
-                logged("JukeboxRoom", "opening at the room position " + posMs + "ms"));
+                logged("JukeboxPopup", "opening exact room videoId " + V1));
     }
 
     @Test
@@ -264,9 +269,12 @@ public class JukeboxColdStartRoomPositionTest {
     @Test
     public void playForADifferentSongThanTheSnapshotIsNotSeekedToItsStalePosition() {
         long serverNow = System.currentTimeMillis();
-        // Snapshot names s1 (2 min in); the play is for the NEXT song s2: its
-        // position is unknown (its own snapshot hasn't arrived) -> start at 0.
+        // Snapshot names s1 (2 min in): 2505 opens it at once. The play is for
+        // the NEXT song s2: its position is unknown (its own snapshot hasn't
+        // arrived) -> start at 0.
         snapshot("s1", V1, serverNow - ROOM_POS_MS, serverNow, false, null, DURATION_MS);
+        assertEquals("the snapshot opens its own song", java.util.Arrays.asList(V1), opened);
+        opened.clear();
 
         coldPlay("s2", V2);
         assertEquals("the next song must open (position unknown)", java.util.Arrays.asList(V2), opened);
@@ -278,12 +286,18 @@ public class JukeboxColdStartRoomPositionTest {
     public void idleSnapshotClearsTheRecordedPosition() {
         long serverNow = System.currentTimeMillis();
         snapshot("s1", V1, serverNow - ROOM_POS_MS, serverNow, false, null, DURATION_MS);
+        assertEquals("the snapshot opens the song", java.util.Arrays.asList(V1), opened);
+        long first = presenter.getVideo().pendingPosMs;
+        assertTrue("the song opens at the room position (got " + first + "ms)",
+                first >= ROOM_POS_MS && first <= ROOM_POS_MS + 5_000);
+        wired.onVideoLoaded(Video.from(V1)); // the load finished
         // The queue emptied (nowPlaying null) and a NEW song started: the old
         // recorded position must not survive into the new song's open.
         snapshot(null, null, null, serverNow, false, null, null);
-        snapshot("s1", V1, null, serverNow, false, null, DURATION_MS); // new song, no position
+        snapshot("s9", V2, null, serverNow, false, null, null); // new song, no position
 
-        coldPlay("s1", V1);
+        assertEquals("the new song opens exactly once more",
+                java.util.Arrays.asList(V1, V2), opened);
         assertEquals("a cleared position must not seek", -1L, presenter.getVideo().pendingPosMs);
     }
 
@@ -295,10 +309,18 @@ public class JukeboxColdStartRoomPositionTest {
         // room estimate too, not open at 0 (pendingPosMs was posMs=-1 in
         // "opening exact room videoId" on 2478).
         long serverNow = System.currentTimeMillis();
+        // The snapshot re-sources the song while the app sits in the background
+        // (a foreground snapshot would open it at once — 2505, see
+        // coldStartPlaySeeksToTheSnapshotRoomPosition), then the engine is released.
+        JukeboxForeground.setTestOverride(false);
         snapshot("s1", V1, serverNow - ROOM_POS_MS, serverNow, false, null, DURATION_MS);
+        assertTrue("nothing opens while backgrounded: " + opened, opened.isEmpty());
 
         wired.onEngineReleased(); // cold app: no live player, resume pending
-        Shadows.shadowOf(Looper.getMainLooper()).idle(); // the posted resume check
+        Shadows.shadowOf(Looper.getMainLooper()).idle(); // the posted resume check stays deferred
+        assertTrue("the idle check must not open while backgrounded: " + opened, opened.isEmpty());
+
+        JukeboxForeground.setTestOverride(true); // back on the join screen
         boolean keepAsking = wired.resumeRoomSongIfNeeded("join:onResume:tick1");
 
         assertEquals("the open dispatched: the retry loop must stop asking", false, keepAsking);
