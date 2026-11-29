@@ -1,0 +1,556 @@
+package net.tfour.jukebox.room;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
+
+import android.app.Activity;
+import android.content.Context;
+import android.os.Handler;
+import android.os.HandlerThread;
+import android.os.Looper;
+import android.os.SystemClock;
+
+import com.liskovsoft.smartyoutubetv2.common.app.models.data.Video;
+import com.liskovsoft.smartyoutubetv2.common.app.models.playback.JukeboxMode;
+import com.liskovsoft.smartyoutubetv2.common.app.models.playback.BasePlayerController;
+import com.liskovsoft.smartyoutubetv2.common.app.presenters.PlaybackPresenter;
+import com.liskovsoft.smartyoutubetv2.common.app.views.PlaybackView;
+import com.liskovsoft.smartyoutubetv2.common.app.views.ViewManager;
+import net.tfour.jukebox.JukeboxApp;
+
+import org.junit.After;
+import org.junit.Before;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.robolectric.Robolectric;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.RuntimeEnvironment;
+import org.robolectric.Shadows;
+import org.robolectric.android.controller.ActivityController;
+import org.robolectric.annotation.Config;
+import org.robolectric.shadows.ShadowLog;
+
+import java.lang.reflect.Field;
+import java.lang.ref.WeakReference;
+import java.lang.reflect.InvocationHandler;
+import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+
+/**
+ * Build 2504 froze on the gazebo (Nina, 2026-11-28 8:35:22 PM CT): one song
+ * played, then the player stopped — media session state=1 (STOPPED), position
+ * frozen at 267005 ms, speed 0, black video — and never recovered while the
+ * room kept advancing. The logcat shows the "state" snapshots for the next
+ * songs arriving and NOT ONE reopen line: the #46 format-error path never ran
+ * because nothing errored. The song simply ended (267005 ms is the end of a
+ * 4:27 video) and the client's 2466 rule ("a song id that came from a state
+ * snapshot is never opened before its own play") deferred every following
+ * snapshot — and a non-bridge TV (the gazebo: empty bridge token) never
+ * receives a "play" at all (the server sends "play" to bridges only).
+ *
+ * <p>What this pins down:
+ * <ul>
+ * <li>STOPPED then nowPlaying change: a real end, then the server's next
+ * "state" snapshot (no "play") loads the new song into the stopped player —
+ * exactly once, and its late "play" does not open it twice;</li>
+ * <li>STOPPED with no error: the player stops with no event whatsoever (no
+ * onPlayEnd, no format error, nothing reported) while a room song is set —
+ * the watchdog reopens the room song within one tick and reports nothing;</li>
+ * <li>a frozen playhead (player claims to play, position never moves for
+ * 10 s) is reopened too; an advancing playhead is left alone;</li>
+ * <li>the host's pause is never fought;</li>
+ * <li>watchdog reopens are bounded: two per room song, then a single
+ * "budget exhausted" line and silence;</li>
+ * <li>a snapshot that arrives while the previous song still plays keeps
+ * waiting for the room's own signal (unchanged), but that song's end then
+ * opens the room's latest song right away.</li>
+ * </ul>
+ */
+@RunWith(RobolectricTestRunner.class)
+@Config(sdk = 28)
+public class JukeboxStoppedPlayerRecoveryTest {
+    static final String V1 = "dQw4w9WgXcQ", V2 = "9bZkp7q19f0";
+    /** Where V1 plays when the tests start. */
+    static final long V1_POS_MS = 42_000L;
+    /** Nina's frozen playhead / the end of a 4:27 video. */
+    static final long END_POS_MS = 267_005L;
+    static final long V1_DURATION_MS = 267_500L;
+
+    /** Watchdog period (JukeboxRoomController.WATCHDOG_PERIOD_MS). */
+    static final long TICK_MS = 5_000L;
+
+    JukeboxRoomClientTest.FakeTransport t;
+    JukeboxRoomClientTest.FakeHttp http;
+    JukeboxRoomClientTest.FakeScheduler sch;
+    JukeboxRoomClientTest.MapStore store;
+    JukeboxRoom room;
+    PlaybackPresenter presenter;
+    JukeboxRoomController wired;
+    ViewManager viewManager;
+    /** Strong reference: the presenter holds its view only weakly. */
+    PlaybackView playerProxy;
+    /** Every openVideo the presenter dispatches (exactly-once guard). */
+    final List<String> opened = new ArrayList<>();
+    /** Stateful proxy player. */
+    final boolean[] engineInit = {true};
+    final boolean[] playWhenReady = {false};
+    /** ExoPlayer's isPlaying(): READY and playWhenReady — false once STOPPED/ENDED. */
+    final boolean[] playing = {false};
+    final boolean[] buffering = {false};
+    final long[] positionMs = {V1_POS_MS};
+    final long[] durationMs = {V1_DURATION_MS};
+    /** When true, getPositionMs() advances with the clock like real playback. */
+    final boolean[] advanceWithClock = {false};
+    final long[] clockBase = {0L};
+    final List<HandlerThread> threads = new ArrayList<>();
+
+    @Before
+    public void setUp() throws Exception {
+        JukeboxMode.setRoomActive(false);
+        JukeboxMode.setSongSet(false);
+        JukeboxForeground.resetForTests();
+        JukeboxForeground.setTestOverride(null); // the REAL tracker answers
+        ShadowLog.clear();
+        resetSingleton(PlaybackPresenter.class, "sInstance");
+        resetSingleton(ViewManager.class, "sInstance");
+
+        PlaybackView player = (PlaybackView) Proxy.newProxyInstance(
+                PlaybackView.class.getClassLoader(),
+                new Class<?>[]{PlaybackView.class},
+                new InvocationHandler() {
+                    @Override
+                    public Object invoke(Object proxy, Method method, Object[] args) {
+                        String name = method.getName();
+                        if ("isEngineInitialized".equals(name)) {
+                            return engineInit[0];
+                        }
+                        if ("getPlayWhenReady".equals(name)) {
+                            return playWhenReady[0];
+                        }
+                        if ("setPlayWhenReady".equals(name) && args != null && args.length == 1) {
+                            playWhenReady[0] = (Boolean) args[0];
+                        }
+                        if ("isPlaying".equals(name)) {
+                            return playing[0];
+                        }
+                        if ("isBuffering".equals(name)) {
+                            return buffering[0];
+                        }
+                        if ("getPositionMs".equals(name)) {
+                            if (advanceWithClock[0]) {
+                                return positionMs[0] + (SystemClock.elapsedRealtime() - clockBase[0]);
+                            }
+                            return positionMs[0];
+                        }
+                        if ("getDurationMs".equals(name)) {
+                            return durationMs[0];
+                        }
+                        Class<?> type = method.getReturnType();
+                        if (type == boolean.class) return false;
+                        if (type == int.class) return 0;
+                        if (type == long.class) return 0L;
+                        if (type == float.class) return 0f;
+                        return null;
+                    }
+                });
+        presenter = PlaybackPresenter.instance(app());
+        playerProxy = player;
+        presenter.setView(player);
+        setPresenterVideo(null);
+        opened.clear();
+        BasePlayerController recorder = new BasePlayerController() {
+            @Override
+            public void onNewVideo(Video item) {
+                if (item != null) {
+                    opened.add(item.videoId);
+                }
+            }
+        };
+        Field listenersField = PlaybackPresenter.class.getDeclaredField("mEventListeners");
+        listenersField.setAccessible(true);
+        @SuppressWarnings("unchecked")
+        List<Object> listeners = (List<Object>) listenersField.get(presenter);
+        listeners.add(recorder);
+
+        t = new JukeboxRoomClientTest.FakeTransport();
+        http = new JukeboxRoomClientTest.FakeHttp();
+        sch = new JukeboxRoomClientTest.FakeScheduler();
+        store = new JukeboxRoomClientTest.MapStore();
+        room = new JukeboxRoom(app(), (thread, listener) -> {
+            threads.add(thread);
+            return new JukeboxRoomClient(JukeboxRoomClientTest.ORIGIN, t, http, sch, store, listener, "");
+        }, Runnable::run);
+        setSingleton(JukeboxRoom.class, "sInstance", room);
+
+        // Production wiring: lifecycle tracker + caller-aware launch gate.
+        JukeboxApp.init(app());
+        viewManager = ViewManager.instance(app());
+        viewManager.register(PlaybackView.class, Activity.class);
+        viewManager.setRoot(Activity.class);
+
+        wired = presenter.getController(JukeboxRoomController.class);
+        assertTrue("the controller must be reflectively registered", wired != null);
+        wired.onInit(); // attach to the room like the real playback flow
+
+        room.start();
+        t.open();
+        // The room song plays (play message -> foreground open -> loaded, live, audible).
+        t.msg(JukeboxRoomClientTest.play("s1", V1));
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+        assertEquals(V1, room.getCurrentVideoId());
+        assertFalse(room.isSongFromState());
+        playing[0] = true; // ExoPlayer is READY with playWhenReady as soon as the load lands: audible
+        wired.onVideoLoaded(Video.from(V1)); // loaded
+        assertTrue(playWhenReady[0]);
+        // Drain the legitimate setUp opens so every test asserts only what IT opens.
+        while (Shadows.shadowOf(app()).getNextStartedActivity() != null) { }
+        opened.clear();
+    }
+
+    @After
+    public void tearDown() throws Exception {
+        JukeboxMode.setRoomActive(false);
+        JukeboxMode.setSongSet(false);
+        if (room != null) {
+            room.stop();
+        }
+        for (HandlerThread thread : threads) {
+            thread.quitSafely();
+        }
+        JukeboxForeground.resetForTests();
+        JukeboxForeground.setTestOverride(null);
+        resetSingleton(JukeboxRoom.class, "sInstance");
+        resetSingleton(PlaybackPresenter.class, "sInstance");
+        resetSingleton(ViewManager.class, "sInstance");
+    }
+
+    // ---- (b) STOPPED, then the room's nowPlaying changes: the new song loads ----
+
+    /**
+     * Nina's exact sequence: the song ends (media session STOPPED, playhead at
+     * the end), "ended" goes out, the server advances and the next song arrives
+     * as a "state" snapshot only (non-bridge TV). The stopped player must load
+     * it — not wait for a "play" that never comes.
+     */
+    @Test
+    public void stoppedThenNowPlayingChangeLoadsTheNewSongOnce() throws Exception {
+        ActivityController<Activity> join = joinScreenOnTop();
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+
+        songEnds();
+        assertEquals("the real end must be reported", 1, t.count("ended"));
+        assertTrue("the end itself opens nothing", opened.isEmpty());
+
+        // The server advances: a state snapshot for s2 — no "play" follows on
+        // a TV that is not a bridge.
+        t.msg(JukeboxRoomClientTest.state("s2", V2));
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+
+        assertEquals("the new room song must load into the STOPPED player", Arrays.asList(V2), opened);
+        assertEquals(V2, presenter.getVideo().videoId);
+        assertTrue("the exact-videoId open must be logged",
+                logged("JukeboxPopup", "opening exact room videoId " + V2));
+        assertTrue("the decision must say the player was stopped",
+                logged("JukeboxPopup", "player stopped/ended/released"));
+        assertFalse("no snapshot-wait line may keep the room silent",
+                logged("JukeboxPopup", "waiting for its own play"));
+
+        // A late "play" for that same song (bridge order: state, then play)
+        // must not open it a second time, and the settled load stays single.
+        t.msg(JukeboxRoomClientTest.play("s2", V2));
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+        wired.onVideoLoaded(Video.from(V2));
+        playing[0] = true;
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+        assertEquals("exactly one open", Arrays.asList(V2), opened);
+        assertEquals("nothing else may be reported ended", 1, t.count("ended"));
+
+        // And the watchdog stays quiet while the new song really plays.
+        advanceWithClock[0] = true;
+        clockBase[0] = SystemClock.elapsedRealtime();
+        runFor(30_000L);
+        assertEquals("a playing song is never reopened", Arrays.asList(V2), opened);
+
+        join.pause().stop().destroy();
+    }
+
+    /**
+     * A "state" snapshot that arrives while the previous song is still audible
+     * keeps waiting for the room's own signal (2466, unchanged) — but when that
+     * song then ends, the room's latest song opens right away (the end posts
+     * a resume check) instead of leaving the TV silent.
+     */
+    @Test
+    public void snapshotWhilePlayingWaitsThenTheEndOpensTheLatestSong() throws Exception {
+        ActivityController<Activity> join = joinScreenOnTop();
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+
+        // Non-bridge TV: songs arrive as snapshots only. Re-source s1 the way
+        // the client does (a state with no current song clears the client song
+        // first, then the next snapshot adopts it).
+        t.msg("{\"t\":\"state\",\"room\":\"room1\",\"nowPlaying\":null,\"queue\":[],\"listeners\":1}");
+        t.msg(JukeboxRoomClientTest.state("s1", V1));
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+        assertEquals(V1, room.getCurrentVideoId());
+        assertTrue(room.isSongFromState());
+        assertTrue("re-sourcing the playing song opens nothing", opened.isEmpty());
+
+        // Host skipped ahead: the room is on s2 while the TV still plays V1.
+        t.msg(JukeboxRoomClientTest.state("s2", V2));
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+        assertEquals(V2, room.getCurrentVideoId());
+        assertTrue("the snapshot alone must not interrupt the playing song", opened.isEmpty());
+        assertTrue("the wait must be logged", logged("JukeboxPopup", "waiting for its own play"));
+
+        // V1 plays out and stops. It is no longer the room's song, so nothing
+        // is reported — but the stopped player must now load V2.
+        songEnds();
+        assertEquals("a non-room end is never reported", 0, t.count("ended"));
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+
+        assertEquals("the end must open the room's latest song", Arrays.asList(V2), opened);
+        assertEquals(V2, presenter.getVideo().videoId);
+
+        join.pause().stop().destroy();
+    }
+
+    // ---- (a) STOPPED with no error: the watchdog reopens ----
+
+    /**
+     * The player stops with NO event at all — no onPlayEnd, no format error,
+     * nothing reported (the black-video case if ExoPlayer had gone idle
+     * without dispatching an end). While a room song is set the watchdog
+     * notices and reopens the room song on its second silent tick (10 s): the
+     * view interface has no buffering signal, so one tick confirms the stop.
+     */
+    @Test
+    public void stoppedWithNoErrorIsReopenedByTheWatchdogWithinTenSeconds() throws Exception {
+        ActivityController<Activity> join = joinScreenOnTop();
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+
+        playing[0] = false; // media session: state=1 STOPPED, speed 0
+        playWhenReady[0] = true; // ExoPlayer keeps playWhenReady through ENDED/stop()
+        positionMs[0] = 120_000L;
+
+        runFor(TICK_MS);
+        assertTrue("one silent tick is not a stop yet (it could be a buffer)", opened.isEmpty());
+        runFor(TICK_MS);
+        assertEquals("the watchdog must reopen the room song by its second silent tick",
+                Arrays.asList(V1), opened);
+        assertTrue("the watchdog must say why",
+                logged("JukeboxPopup", "watchdog: player stopped"));
+        assertTrue("the exact-videoId reopen must be logged",
+                logged("JukeboxPopup", "opening exact room videoId " + V1));
+        assertEquals("a watchdog reopen reports nothing", 0, t.count("ended"));
+
+        // The reopen's load settles and the song really plays: silence after.
+        wired.onVideoLoaded(Video.from(V1));
+        playing[0] = true;
+        advanceWithClock[0] = true;
+        clockBase[0] = SystemClock.elapsedRealtime();
+        runFor(30_000L);
+        assertEquals("a recovered song is not reopened again", Arrays.asList(V1), opened);
+
+        join.pause().stop().destroy();
+    }
+
+    /** A playhead that never moves while the player claims to play: reopened after 10 s, not before. */
+    @Test
+    public void frozenPlayheadIsReopenedAfterTenSeconds() throws Exception {
+        ActivityController<Activity> join = joinScreenOnTop();
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+
+        runFor(TICK_MS);
+        assertTrue("one unchanged sample is not a freeze yet", opened.isEmpty());
+
+        runFor(TICK_MS);
+        assertEquals("10 s without a moving playhead must reopen the room song",
+                Arrays.asList(V1), opened);
+        assertTrue("the watchdog must name the frozen position",
+                logged("JukeboxPopup", "watchdog: position frozen at " + V1_POS_MS + "ms"));
+
+        join.pause().stop().destroy();
+    }
+
+    /** Control: a playhead that advances with the clock is left alone, and nothing is reported. */
+    @Test
+    public void advancingPlayheadIsLeftAlone() throws Exception {
+        ActivityController<Activity> join = joinScreenOnTop();
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+
+        advanceWithClock[0] = true;
+        clockBase[0] = SystemClock.elapsedRealtime();
+        runFor(30_000L);
+
+        assertTrue("a playing song must never be reopened: " + opened, opened.isEmpty());
+        assertEquals("nothing is reported ended while it plays", 0, t.count("ended"));
+        assertFalse("no watchdog line without a stall", logged("JukeboxPopup", "watchdog:"));
+
+        join.pause().stop().destroy();
+    }
+
+    /** The host's pause is the host's business: a paused snapshot with a stopped player is not a stall. */
+    @Test
+    public void hostPauseIsNotFought() throws Exception {
+        ActivityController<Activity> join = joinScreenOnTop();
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+
+        long serverNow = System.currentTimeMillis();
+        t.msg("{\"t\":\"state\",\"room\":\"room1\",\"now\":" + serverNow + ",\"nowPlaying\":{\"songId\":\"s1\",\"videoId\":\""
+                + V1 + "\",\"title\":\"T s1\",\"startedAt\":" + (serverNow - 60_000L)
+                + ",\"paused\":true,\"pausedAt\":" + (serverNow - 30_000L) + "},\"queue\":[],\"listeners\":1}");
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+        assertTrue("the snapshot must read as the host's pause", room.isSnapshotPaused(V1));
+
+        playing[0] = false; // paused on purpose
+        playWhenReady[0] = false;
+        runFor(30_000L);
+
+        assertTrue("the host's pause must not be reopened: " + opened, opened.isEmpty());
+        assertFalse("no stall may be declared on a host pause", logged("JukeboxPopup", "watchdog: player stopped"));
+
+        join.pause().stop().destroy();
+    }
+
+    /**
+     * Control: the TV's own pause key (loaded song, playWhenReady false, no
+     * host pause in the snapshot) is a pause, not a stall. ExoPlayer keeps
+     * playWhenReady true through ENDED/stop(), so only a real pause reads this
+     * way — and the watchdog must not cancel it.
+     */
+    @Test
+    public void userPauseIsNotFought() throws Exception {
+        ActivityController<Activity> join = joinScreenOnTop();
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+
+        playing[0] = false;
+        playWhenReady[0] = false; // the remote's pause key
+        runFor(30_000L);
+
+        assertTrue("a user pause must not be reopened: " + opened, opened.isEmpty());
+        assertFalse("no stall may be declared on a user pause", logged("JukeboxPopup", "watchdog: player stopped"));
+
+        join.pause().stop().destroy();
+    }
+
+    /**
+     * Watchdog reopens are bounded per room song: a load that settles but
+     * never plays (the player stops again at once) gets two reopens, then one
+     * "budget exhausted" line and silence — never an endless reopen loop.
+     */
+    @Test
+    public void watchdogReopensAreCappedAtTwoPerSong() throws Exception {
+        ActivityController<Activity> join = joinScreenOnTop();
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+
+        playing[0] = false;
+        playWhenReady[0] = true; // stopped, not paused
+
+        runFor(2 * TICK_MS); // reopen 1 (two silent ticks)
+        assertEquals(Arrays.asList(V1), opened);
+        wired.onVideoLoaded(Video.from(V1)); // the load settled; the player still does not play
+        playing[0] = false;
+
+        runFor(2 * TICK_MS); // reopen 2
+        assertEquals(Arrays.asList(V1, V1), opened);
+        wired.onVideoLoaded(Video.from(V1));
+        playing[0] = false;
+
+        runFor(30_000L);
+        assertEquals("two watchdog reopens per song, then nothing", Arrays.asList(V1, V1), opened);
+        assertTrue("the exhausted budget must be logged",
+                logged("JukeboxPopup", "watchdog: reopen budget exhausted for " + V1));
+        assertEquals("a stall is never reported as an end", 0, t.count("ended"));
+
+        join.pause().stop().destroy();
+    }
+
+    /**
+     * A host may queue the same video again as a NEW song. On a TV that is not
+     * a bridge the snapshot is the only instruction, so the "already ended"
+     * guard must be scoped by song id: the replay opens, while the ended song
+     * itself (same song id) is never reopened.
+     */
+    @Test
+    public void sameVideoQueuedAgainAsANewSongOpens() throws Exception {
+        ActivityController<Activity> join = joinScreenOnTop();
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+
+        songEnds(); // s1/V1 ended and reported
+        assertEquals("ended reported once", 1, t.count("ended"));
+
+        runFor(2 * TICK_MS);
+        assertEquals("the ended song itself is never reopened by the watchdog",
+                java.util.Collections.emptyList(), opened);
+
+        t.msg(JukeboxRoomClientTest.state("s9", V1)); // the same video, a new song
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+
+        assertEquals(V1, room.getCurrentVideoId());
+        assertEquals("s9", room.getCurrentSongId());
+        assertEquals("the replay must open into the stopped player", Arrays.asList(V1), opened);
+        assertTrue("the decision must be logged",
+                logged("JukeboxPopup", "player stopped/ended/released, opening snapshot-sourced room song " + V1));
+
+        join.pause().stop().destroy();
+    }
+
+    // ---- helpers ----
+
+    private static android.app.Application app() {
+        return org.robolectric.RuntimeEnvironment.getApplication();
+    }
+
+    private static void resetSingleton(Class<?> clazz, String fieldName) throws Exception {
+        setSingleton(clazz, fieldName, null);
+    }
+
+    private static void setSingleton(Class<?> clazz, String fieldName, Object value) throws Exception {
+        Field field = clazz.getDeclaredField(fieldName);
+        field.setAccessible(true);
+        field.set(null, value);
+    }
+
+    private void setPresenterVideo(Video video) throws Exception {
+        Field field = PlaybackPresenter.class.getDeclaredField("mVideo");
+        field.setAccessible(true);
+        field.set(presenter, new WeakReference<>(video));
+    }
+
+    private static boolean logged(String tag, String fragment) {
+        for (ShadowLog.LogItem item : ShadowLog.getLogs()) {
+            if (tag.equals(item.tag) && item.msg != null && item.msg.contains(fragment)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** An own activity of ours in the started+resumed state (the join screen). */
+    private static ActivityController<Activity> joinScreenOnTop() {
+        return Robolectric.buildActivity(Activity.class).setup();
+    }
+
+    /**
+     * The song ends for real: the playhead sits at the end of a known
+     * duration, ExoPlayer is ENDED (isPlaying false), onPlayEnd is dispatched.
+     */
+    private void songEnds() {
+        positionMs[0] = END_POS_MS;
+        durationMs[0] = V1_DURATION_MS;
+        playing[0] = false;
+        wired.onPlayEnd();
+    }
+
+    /** Runs the main looper (and the clock) forward by {@code ms}. */
+    private static void runFor(long ms) {
+        Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(ms));
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+    }
+}
