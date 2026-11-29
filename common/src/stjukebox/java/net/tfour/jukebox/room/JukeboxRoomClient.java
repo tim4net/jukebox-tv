@@ -469,6 +469,11 @@ public class JukeboxRoomClient {
         return mCurrentVideoId;
     }
 
+    /** Song id of the room's current song (play- or snapshot-sourced), or null when none. */
+    public String getCurrentSongId() {
+        return mCurrentSongId;
+    }
+
     /**
      * Test-only. Invoked on this client while a position record is published,
      * before that record is stored. Pass null when the test is done. Package
