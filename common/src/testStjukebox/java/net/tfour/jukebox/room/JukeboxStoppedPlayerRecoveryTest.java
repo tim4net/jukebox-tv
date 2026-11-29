@@ -509,6 +509,97 @@ public class JukeboxStoppedPlayerRecoveryTest {
     }
 
     /**
+     * Tim's review of #57: the 2-reopen budget must come back once the
+     * recovered song really plays again — the playhead keeps moving across
+     * two consecutive ticks of the same song. A later stall of that song is
+     * a new stall, not the old one, and gets its own budget.
+     */
+    @Test
+    public void watchdogBudgetResetsWhenThePlayheadMovesAgain() throws Exception {
+        ActivityController<Activity> join = joinScreenOnTop();
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+
+        playing[0] = false;
+        playWhenReady[0] = true; // stopped, not paused
+
+        // Spend the whole budget on the first stall (two reopens), then a third
+        // attempt is refused.
+        runFor(2 * TICK_MS);
+        assertEquals(Arrays.asList(V1), opened);
+        wired.onVideoLoaded(Video.from(V1));
+        playing[0] = false;
+        runFor(2 * TICK_MS);
+        assertEquals(Arrays.asList(V1, V1), opened);
+        wired.onVideoLoaded(Video.from(V1));
+        playing[0] = false;
+        runFor(2 * TICK_MS);
+        assertEquals("budget spent: no third reopen for the same stall", 2, opened.size());
+        assertTrue(logged("JukeboxPopup", "watchdog: reopen budget exhausted for " + V1));
+
+        // The song recovers and really plays: the playhead moves on every tick.
+        // Two moving ticks are the proof (one may be a reopen's own seek).
+        playing[0] = true;
+        positionMs[0] = 200_000L;
+        advanceWithClock[0] = true;
+        clockBase[0] = SystemClock.elapsedRealtime();
+        runFor(2 * TICK_MS);
+        assertEquals("a playing song is never reopened", 2, opened.size());
+        assertFalse("one moving tick is no proof of life yet",
+                logged("JukeboxPopup", "reopen budget reset for " + V1));
+        runFor(TICK_MS);
+        assertEquals("a playing song is never reopened", 2, opened.size());
+        assertTrue("the budget reset must be logged",
+                logged("JukeboxPopup", "reopen budget reset for " + V1));
+
+        // A later stall of the same song is a new stall: reopen 1/2 again.
+        playing[0] = false;
+        advanceWithClock[0] = false;
+        runFor(2 * TICK_MS);
+        assertEquals("a new stall after a real recovery reopens again", 3, opened.size());
+        assertTrue(logged("JukeboxPopup", "watchdog: player stopped on the room song (reopen 1/2 for " + V1));
+
+        join.pause().stop().destroy();
+    }
+
+    /**
+     * The other edge of the budget reset: a playhead that only nudges once
+     * (the reopen's own seek landing) and freezes again has not recovered.
+     * The budget stays spent, so a song that only nudges after every reopen
+     * cannot reopen forever.
+     */
+    @Test
+    public void watchdogBudgetSurvivesASingleNudgeAfterTheReopen() throws Exception {
+        ActivityController<Activity> join = joinScreenOnTop();
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+
+        playing[0] = false;
+        playWhenReady[0] = true; // stopped, not paused
+
+        runFor(2 * TICK_MS);
+        wired.onVideoLoaded(Video.from(V1));
+        playing[0] = false;
+        runFor(2 * TICK_MS);
+        wired.onVideoLoaded(Video.from(V1));
+        playing[0] = false;
+        runFor(2 * TICK_MS);
+        assertEquals("budget spent: no third reopen for the same stall", 2, opened.size());
+
+        // One nudge: audible, the playhead moves once (the seek landing)...
+        playing[0] = true;
+        positionMs[0] = V1_POS_MS;
+        runFor(TICK_MS); // first sample
+        positionMs[0] = V1_POS_MS + 1_000L;
+        runFor(TICK_MS); // one moving tick
+        // ...then frozen again on that position for good.
+        runFor(4 * TICK_MS);
+        assertEquals("a single nudge must not re-fund the budget", 2, opened.size());
+        assertFalse("no proof of life, no reset",
+                logged("JukeboxPopup", "reopen budget reset for " + V1));
+
+        join.pause().stop().destroy();
+    }
+
+    /**
      * A host may queue the same video again as a NEW song. On a TV that is not
      * a bridge the snapshot is the only instruction, so the "already ended"
      * guard must be scoped by song id: the replay opens, while the ended song

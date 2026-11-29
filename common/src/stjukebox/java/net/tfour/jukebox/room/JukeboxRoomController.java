@@ -134,6 +134,13 @@ public class JukeboxRoomController extends BasePlayerController implements Jukeb
      * from being reopened.
      */
     static final int WATCHDOG_CONFIRM_TICKS = 2;
+    /**
+     * Consecutive moving ticks it takes for the reopen budget to start over.
+     * The first move after a reopen may be nothing but the reopen's own seek
+     * landing, which proves nothing: two ticks of movement (WATCHDOG_PERIOD_MS
+     * of real playback) do.
+     */
+    static final int WATCHDOG_PROGRESS_TICKS = 2;
 
     private final Runnable mWatchdog = this::runWatchdog;
     /** True while {@link #mWatchdog} is posted on the handler. */
@@ -144,6 +151,8 @@ public class JukeboxRoomController extends BasePlayerController implements Jukeb
     private String mWatchdogSampleVideoId;
     private long mWatchdogSamplePosMs;
     private long mWatchdogSampleAtMs;
+    /** Consecutive ticks the playhead moved forward since the last reopen (see {@link #WATCHDOG_PROGRESS_TICKS}). */
+    private int mWatchdogProgressTicks;
     /** Room videoId the watchdog budget applies to, and reopens spent on it. */
     private String mWatchdogBudgetVideoId;
     private int mWatchdogReopens;
@@ -1025,6 +1034,7 @@ public class JukeboxRoomController extends BasePlayerController implements Jukeb
         mWatchdogSampleVideoId = null;
         mWatchdogSamplePosMs = 0L;
         mWatchdogSampleAtMs = 0L;
+        mWatchdogProgressTicks = 0; // a broken run of moving ticks proves nothing
     }
 
     /**
@@ -1090,16 +1100,38 @@ public class JukeboxRoomController extends BasePlayerController implements Jukeb
     /**
      * @return null while the loaded song plays (the playhead moved since the
      *         last sample, or this is the first sample), else why the player
-     *         is frozen.
+     *         is frozen. A playhead that keeps moving for
+     *         {@link #WATCHDOG_PROGRESS_TICKS} ticks of the same song proves
+     *         the reopen recovered — the watchdog's reopen budget starts
+     *         over, so a later stall of the same song is a new stall (Tim's
+     *         review of #57: the budget used to reset only when the room
+     *         moved on to another song). One move right after a reopen is
+     *         not proof: it may be the reopen's own seek landing, and a song
+     *         that only nudges after every reopen must stay bounded.
      */
     private String frozenReason(String roomVideoId) {
         PlaybackView player = getPlayer();
         long posMs = player.getPositionMs();
         long now = SystemClock.elapsedRealtime();
-        if (!roomVideoId.equals(mWatchdogSampleVideoId) || posMs != mWatchdogSamplePosMs) {
+        if (!roomVideoId.equals(mWatchdogSampleVideoId)) {
+            samplePlayhead(roomVideoId, posMs, now); // first sample after arming or a reopen: proves nothing yet
+            return null;
+        }
+        if (posMs != mWatchdogSamplePosMs) {
+            mWatchdogProgressTicks = posMs > mWatchdogSamplePosMs
+                    ? Math.min(mWatchdogProgressTicks + 1, WATCHDOG_PROGRESS_TICKS) : 0;
+            if (mWatchdogProgressTicks >= WATCHDOG_PROGRESS_TICKS
+                    && (mWatchdogReopens > 0 || mWatchdogBudgetLoggedVideoId != null)) {
+                JukeboxLog.i(LOG_TAG, "watchdog: playhead moving again (" + mWatchdogSamplePosMs
+                        + "ms -> " + posMs + "ms), reopen budget reset for " + roomVideoId
+                        + " (" + mWatchdogReopens + " spent)");
+                mWatchdogReopens = 0;
+                mWatchdogBudgetLoggedVideoId = null;
+            }
             samplePlayhead(roomVideoId, posMs, now);
             return null;
         }
+        mWatchdogProgressTicks = 0;
         long stuckMs = now - mWatchdogSampleAtMs;
         if (stuckMs < WATCHDOG_FROZEN_MS) {
             return null;
