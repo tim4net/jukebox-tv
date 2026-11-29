@@ -19,6 +19,7 @@ import com.liskovsoft.smartyoutubetv2.common.app.presenters.PlaybackPresenter;
 import com.liskovsoft.smartyoutubetv2.common.app.views.PlaybackView;
 import com.liskovsoft.smartyoutubetv2.common.app.views.ViewManager;
 import net.tfour.jukebox.JukeboxApp;
+import net.tfour.jukebox.update.JukeboxUpdate;
 
 import org.junit.After;
 import org.junit.Before;
@@ -97,6 +98,13 @@ public class JukeboxStoppedPlayerRecoveryTest {
     PlaybackView playerProxy;
     /** Every openVideo the presenter dispatches (exactly-once guard). */
     final List<String> opened = new ArrayList<>();
+    /**
+     * Strong reference to the last opened video: the presenter keeps only a
+     * WeakReference, and with the format loader off the event bus (see setUp)
+     * nothing else would hold the Video — it would be collected mid-test and
+     * every "is this the room song" check would see a null video id.
+     */
+    Video openedVideo;
     /** Stateful proxy player. */
     final boolean[] engineInit = {true};
     final boolean[] playWhenReady = {false};
@@ -115,7 +123,7 @@ public class JukeboxStoppedPlayerRecoveryTest {
         JukeboxMode.setRoomActive(false);
         JukeboxMode.setSongSet(false);
         JukeboxForeground.resetForTests();
-        JukeboxForeground.setTestOverride(null); // the REAL tracker answers
+        JukeboxForeground.setTestOverride(true); // foreground, like every other room harness
         ShadowLog.clear();
         resetSingleton(PlaybackPresenter.class, "sInstance");
         resetSingleton(ViewManager.class, "sInstance");
@@ -164,10 +172,12 @@ public class JukeboxStoppedPlayerRecoveryTest {
         presenter.setView(player);
         setPresenterVideo(null);
         opened.clear();
+        openedVideo = null;
         BasePlayerController recorder = new BasePlayerController() {
             @Override
             public void onNewVideo(Video item) {
                 if (item != null) {
+                    openedVideo = item;
                     opened.add(item.videoId);
                 }
             }
@@ -176,6 +186,16 @@ public class JukeboxStoppedPlayerRecoveryTest {
         listenersField.setAccessible(true);
         @SuppressWarnings("unchecked")
         List<Object> listeners = (List<Object>) listenersField.get(presenter);
+        // Keep ONLY the controller under test (plus the recorder below) on the
+        // presenter's event bus. With a live engine (isEngineInitialized=true,
+        // which the controller's "loaded in a live player" logic needs) the
+        // stock VideoLoaderController fetches real YouTube format info for
+        // every open on Rx's bounded IO pool; once that pool saturates, its
+        // CallerRunsPolicy runs the fetch on the Robolectric main thread,
+        // which blocks on the format lock held by a stuck fetch — and the
+        // whole suite hangs (Tim's review of #57; reproduced with a thread
+        // dump). The format loader is not what these tests exercise.
+        listeners.removeIf(listener -> !(listener instanceof JukeboxRoomController));
         listeners.add(recorder);
 
         t = new JukeboxRoomClientTest.FakeTransport();
@@ -188,7 +208,16 @@ public class JukeboxStoppedPlayerRecoveryTest {
         }, Runnable::run);
         setSingleton(JukeboxRoom.class, "sInstance", room);
 
-        // Production wiring: lifecycle tracker + caller-aware launch gate.
+        // Production wiring: lifecycle tracker + caller-aware launch gate. The
+        // update checker gets a no-network driver: the real one fetches
+        // latest.json on the first activity start, which has no place in a
+        // unit test (and is one more way for the suite to stall).
+        JukeboxUpdate.overrideForTests(new JukeboxUpdate(app()) {
+            @Override
+            protected void startCheck() {
+                // no manifest fetch from a unit test
+            }
+        });
         JukeboxApp.init(app());
         viewManager = ViewManager.instance(app());
         viewManager.register(PlaybackView.class, Activity.class);
@@ -215,6 +244,13 @@ public class JukeboxStoppedPlayerRecoveryTest {
 
     @After
     public void tearDown() throws Exception {
+        // Airtight: stop the heartbeat and the watchdog loop, then drop every
+        // pending main-looper callback (resume checks, join-screen retries), so
+        // nothing scheduled by this test survives into the next one.
+        if (wired != null) {
+            wired.onEngineReleased();
+        }
+        new Handler(Looper.getMainLooper()).removeCallbacksAndMessages(null);
         JukeboxMode.setRoomActive(false);
         JukeboxMode.setSongSet(false);
         if (room != null) {
@@ -225,6 +261,7 @@ public class JukeboxStoppedPlayerRecoveryTest {
         }
         JukeboxForeground.resetForTests();
         JukeboxForeground.setTestOverride(null);
+        JukeboxUpdate.resetForTests();
         resetSingleton(JukeboxRoom.class, "sInstance");
         resetSingleton(PlaybackPresenter.class, "sInstance");
         resetSingleton(ViewManager.class, "sInstance");
@@ -467,6 +504,97 @@ public class JukeboxStoppedPlayerRecoveryTest {
         assertTrue("the exhausted budget must be logged",
                 logged("JukeboxPopup", "watchdog: reopen budget exhausted for " + V1));
         assertEquals("a stall is never reported as an end", 0, t.count("ended"));
+
+        join.pause().stop().destroy();
+    }
+
+    /**
+     * Tim's review of #57: the 2-reopen budget must come back once the
+     * recovered song really plays again — the playhead keeps moving across
+     * two consecutive ticks of the same song. A later stall of that song is
+     * a new stall, not the old one, and gets its own budget.
+     */
+    @Test
+    public void watchdogBudgetResetsWhenThePlayheadMovesAgain() throws Exception {
+        ActivityController<Activity> join = joinScreenOnTop();
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+
+        playing[0] = false;
+        playWhenReady[0] = true; // stopped, not paused
+
+        // Spend the whole budget on the first stall (two reopens), then a third
+        // attempt is refused.
+        runFor(2 * TICK_MS);
+        assertEquals(Arrays.asList(V1), opened);
+        wired.onVideoLoaded(Video.from(V1));
+        playing[0] = false;
+        runFor(2 * TICK_MS);
+        assertEquals(Arrays.asList(V1, V1), opened);
+        wired.onVideoLoaded(Video.from(V1));
+        playing[0] = false;
+        runFor(2 * TICK_MS);
+        assertEquals("budget spent: no third reopen for the same stall", 2, opened.size());
+        assertTrue(logged("JukeboxPopup", "watchdog: reopen budget exhausted for " + V1));
+
+        // The song recovers and really plays: the playhead moves on every tick.
+        // Two moving ticks are the proof (one may be a reopen's own seek).
+        playing[0] = true;
+        positionMs[0] = 200_000L;
+        advanceWithClock[0] = true;
+        clockBase[0] = SystemClock.elapsedRealtime();
+        runFor(2 * TICK_MS);
+        assertEquals("a playing song is never reopened", 2, opened.size());
+        assertFalse("one moving tick is no proof of life yet",
+                logged("JukeboxPopup", "reopen budget reset for " + V1));
+        runFor(TICK_MS);
+        assertEquals("a playing song is never reopened", 2, opened.size());
+        assertTrue("the budget reset must be logged",
+                logged("JukeboxPopup", "reopen budget reset for " + V1));
+
+        // A later stall of the same song is a new stall: reopen 1/2 again.
+        playing[0] = false;
+        advanceWithClock[0] = false;
+        runFor(2 * TICK_MS);
+        assertEquals("a new stall after a real recovery reopens again", 3, opened.size());
+        assertTrue(logged("JukeboxPopup", "watchdog: player stopped on the room song (reopen 1/2 for " + V1));
+
+        join.pause().stop().destroy();
+    }
+
+    /**
+     * The other edge of the budget reset: a playhead that only nudges once
+     * (the reopen's own seek landing) and freezes again has not recovered.
+     * The budget stays spent, so a song that only nudges after every reopen
+     * cannot reopen forever.
+     */
+    @Test
+    public void watchdogBudgetSurvivesASingleNudgeAfterTheReopen() throws Exception {
+        ActivityController<Activity> join = joinScreenOnTop();
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+
+        playing[0] = false;
+        playWhenReady[0] = true; // stopped, not paused
+
+        runFor(2 * TICK_MS);
+        wired.onVideoLoaded(Video.from(V1));
+        playing[0] = false;
+        runFor(2 * TICK_MS);
+        wired.onVideoLoaded(Video.from(V1));
+        playing[0] = false;
+        runFor(2 * TICK_MS);
+        assertEquals("budget spent: no third reopen for the same stall", 2, opened.size());
+
+        // One nudge: audible, the playhead moves once (the seek landing)...
+        playing[0] = true;
+        positionMs[0] = V1_POS_MS;
+        runFor(TICK_MS); // first sample
+        positionMs[0] = V1_POS_MS + 1_000L;
+        runFor(TICK_MS); // one moving tick
+        // ...then frozen again on that position for good.
+        runFor(4 * TICK_MS);
+        assertEquals("a single nudge must not re-fund the budget", 2, opened.size());
+        assertFalse("no proof of life, no reset",
+                logged("JukeboxPopup", "reopen budget reset for " + V1));
 
         join.pause().stop().destroy();
     }
