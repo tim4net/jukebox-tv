@@ -66,10 +66,7 @@ import java.util.List;
  * 10 s) is reopened too; an advancing playhead is left alone;</li>
  * <li>the host's pause is never fought;</li>
  * <li>watchdog reopens are bounded: two per room song, then a single
- * "budget exhausted" line and silence;</li>
- * <li>a snapshot that arrives while the previous song still plays keeps
- * waiting for the room's own signal (unchanged), but that song's end then
- * opens the room's latest song right away.</li>
+ * "budget exhausted" line and silence.</li>
  * </ul>
  */
 @RunWith(RobolectricTestRunner.class)
@@ -280,42 +277,62 @@ public class JukeboxStoppedPlayerRecoveryTest {
         join.pause().stop().destroy();
     }
 
-    /**
-     * A "state" snapshot that arrives while the previous song is still audible
-     * keeps waiting for the room's own signal (2466, unchanged) — but when that
-     * song then ends, the room's latest song opens right away (the end posts
-     * a resume check) instead of leaving the TV silent.
-     */
     @Test
-    public void snapshotWhilePlayingWaitsThenTheEndOpensTheLatestSong() throws Exception {
+    public void skipSnapshotWhilePlayingOpensTheNewRoomSongAtOnce() throws Exception {
         ActivityController<Activity> join = joinScreenOnTop();
         Shadows.shadowOf(Looper.getMainLooper()).idle();
 
-        // Non-bridge TV: songs arrive as snapshots only. Re-source s1 the way
-        // the client does (a state with no current song clears the client song
-        // first, then the next snapshot adopts it).
         t.msg("{\"t\":\"state\",\"room\":\"room1\",\"nowPlaying\":null,\"queue\":[],\"listeners\":1}");
         t.msg(JukeboxRoomClientTest.state("s1", V1));
         Shadows.shadowOf(Looper.getMainLooper()).idle();
         assertEquals(V1, room.getCurrentVideoId());
         assertTrue(room.isSongFromState());
         assertTrue("re-sourcing the playing song opens nothing", opened.isEmpty());
+        assertTrue("V1 is still the audible song", playing[0]);
 
-        // Host skipped ahead: the room is on s2 while the TV still plays V1.
         t.msg(JukeboxRoomClientTest.state("s2", V2));
         Shadows.shadowOf(Looper.getMainLooper()).idle();
         assertEquals(V2, room.getCurrentVideoId());
-        assertTrue("the snapshot alone must not interrupt the playing song", opened.isEmpty());
-        assertTrue("the wait must be logged", logged("JukeboxPopup", "waiting for its own play"));
+        assertTrue(room.isSongFromState());
 
-        // V1 plays out and stops. It is no longer the room's song, so nothing
-        // is reported — but the stopped player must now load V2.
-        songEnds();
-        assertEquals("a non-room end is never reported", 0, t.count("ended"));
-        Shadows.shadowOf(Looper.getMainLooper()).idle();
-
-        assertEquals("the end must open the room's latest song", Arrays.asList(V2), opened);
+        assertEquals("a host skip must switch the TV to the new room song at once",
+                Arrays.asList(V2), opened);
         assertEquals(V2, presenter.getVideo().videoId);
+        assertFalse("the old song is paused for the new load", playWhenReady[0]);
+        assertTrue("the exact-videoId open must be logged",
+                logged("JukeboxPopup", "opening exact room videoId " + V2));
+        assertTrue("the decision must be logged",
+                logged("JukeboxPopup", "while the previous song was playing, opening snapshot-sourced room song " + V2));
+        assertFalse("the previous song was playing, not stopped",
+                logged("JukeboxPopup", "player stopped/ended/released"));
+        assertFalse("no snapshot-wait line may keep the TV on the old song",
+                logged("JukeboxPopup", "waiting for its own play"));
+
+        playing[0] = false;
+        wired.onPlayEnd();
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+        assertEquals("the old song's late stop is never reported as an end", 0, t.count("ended"));
+        assertEquals("the old song's late stop must not reopen anything", Arrays.asList(V2), opened);
+
+        t.msg(JukeboxRoomClientTest.state("s2", V2));
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+        assertEquals("a repeat snapshot while the load is in flight must not open it again",
+                Arrays.asList(V2), opened);
+
+        t.msg(JukeboxRoomClientTest.play("s2", V2));
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+        assertEquals("a late play must not open the song twice", Arrays.asList(V2), opened);
+        assertEquals(V2, presenter.getVideo().videoId);
+
+        wired.onVideoLoaded(Video.from(V2));
+        playing[0] = true;
+        advanceWithClock[0] = true;
+        clockBase[0] = SystemClock.elapsedRealtime();
+        runFor(30_000L);
+        assertEquals("the new song plays: nothing else opens", Arrays.asList(V2), opened);
+        assertEquals("nothing is reported ended", 0, t.count("ended"));
+        assertFalse("no snapshot-wait line was logged at any point",
+                logged("JukeboxPopup", "waiting for its own play"));
 
         join.pause().stop().destroy();
     }
