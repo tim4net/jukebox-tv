@@ -848,16 +848,6 @@ public class JukeboxRoomController extends BasePlayerController implements Jukeb
             mLoadingSinceMs = 0L;
         }
         boolean snapshotSourced = room.isSongFromState();
-        // 2505 rule: a state snapshot may open its song whenever the player is
-        // not audible (STOPPED/ENDED, released, or never loaded). The 2466
-        // deferral stays only for a song that is really playing: the room's
-        // snapshot can run ahead of the TV (a host skip) while the TV still
-        // plays the previous song, and that song must play out.
-        if (snapshotSourced && via == null && !mResumeAfterReturn && isPlayerAudible()) {
-            logResume(via, "resume deferred: song id came from a state snapshot,"
-                    + " waiting for its own play");
-            return false;
-        }
         if (snapshotSourced) {
             if (viaWatchdog) {
                 logResume(via, "watchdog: reopening snapshot-sourced room song " + roomVideoId);
@@ -868,6 +858,9 @@ public class JukeboxRoomController extends BasePlayerController implements Jukeb
                 // active and nothing live plays it — open it directly instead of
                 // keeping the returned app stuck on the join screen (2469 steps 2/3).
                 logResume(via, "resume after return: opening snapshot-sourced room song " + roomVideoId);
+            } else if (isPlayerAudible()) {
+                logResume(via, "resume: room song changed while the previous song was playing,"
+                        + " opening snapshot-sourced room song " + roomVideoId);
             } else {
                 logResume(via, "resume: player stopped/ended/released, opening snapshot-sourced room song " + roomVideoId);
             }
