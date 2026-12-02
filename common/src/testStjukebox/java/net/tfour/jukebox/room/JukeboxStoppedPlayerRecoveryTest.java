@@ -19,6 +19,7 @@ import com.liskovsoft.smartyoutubetv2.common.app.presenters.PlaybackPresenter;
 import com.liskovsoft.smartyoutubetv2.common.app.views.PlaybackView;
 import com.liskovsoft.smartyoutubetv2.common.app.views.ViewManager;
 import net.tfour.jukebox.JukeboxApp;
+import net.tfour.jukebox.update.JukeboxUpdate;
 
 import org.junit.After;
 import org.junit.Before;
@@ -94,6 +95,13 @@ public class JukeboxStoppedPlayerRecoveryTest {
     PlaybackView playerProxy;
     /** Every openVideo the presenter dispatches (exactly-once guard). */
     final List<String> opened = new ArrayList<>();
+    /**
+     * Strong reference to the last opened video: the presenter keeps only a
+     * WeakReference, and with the format loader off the event bus (see setUp)
+     * nothing else would hold the Video — it would be collected mid-test and
+     * every "is this the room song" check would see a null video id.
+     */
+    Video openedVideo;
     /** Stateful proxy player. */
     final boolean[] engineInit = {true};
     final boolean[] playWhenReady = {false};
@@ -112,7 +120,7 @@ public class JukeboxStoppedPlayerRecoveryTest {
         JukeboxMode.setRoomActive(false);
         JukeboxMode.setSongSet(false);
         JukeboxForeground.resetForTests();
-        JukeboxForeground.setTestOverride(null); // the REAL tracker answers
+        JukeboxForeground.setTestOverride(true); // foreground, like every other room harness
         ShadowLog.clear();
         resetSingleton(PlaybackPresenter.class, "sInstance");
         resetSingleton(ViewManager.class, "sInstance");
@@ -161,10 +169,12 @@ public class JukeboxStoppedPlayerRecoveryTest {
         presenter.setView(player);
         setPresenterVideo(null);
         opened.clear();
+        openedVideo = null;
         BasePlayerController recorder = new BasePlayerController() {
             @Override
             public void onNewVideo(Video item) {
                 if (item != null) {
+                    openedVideo = item;
                     opened.add(item.videoId);
                 }
             }
@@ -173,6 +183,16 @@ public class JukeboxStoppedPlayerRecoveryTest {
         listenersField.setAccessible(true);
         @SuppressWarnings("unchecked")
         List<Object> listeners = (List<Object>) listenersField.get(presenter);
+        // Keep ONLY the controller under test (plus the recorder below) on the
+        // presenter's event bus. With a live engine (isEngineInitialized=true,
+        // which the controller's "loaded in a live player" logic needs) the
+        // stock VideoLoaderController fetches real YouTube format info for
+        // every open on Rx's bounded IO pool; once that pool saturates, its
+        // CallerRunsPolicy runs the fetch on the Robolectric main thread,
+        // which blocks on the format lock held by a stuck fetch — and the
+        // whole suite hangs (Tim's review of #57; reproduced with a thread
+        // dump). The format loader is not what these tests exercise.
+        listeners.removeIf(listener -> !(listener instanceof JukeboxRoomController));
         listeners.add(recorder);
 
         t = new JukeboxRoomClientTest.FakeTransport();
@@ -185,7 +205,16 @@ public class JukeboxStoppedPlayerRecoveryTest {
         }, Runnable::run);
         setSingleton(JukeboxRoom.class, "sInstance", room);
 
-        // Production wiring: lifecycle tracker + caller-aware launch gate.
+        // Production wiring: lifecycle tracker + caller-aware launch gate. The
+        // update checker gets a no-network driver: the real one fetches
+        // latest.json on the first activity start, which has no place in a
+        // unit test (and is one more way for the suite to stall).
+        JukeboxUpdate.overrideForTests(new JukeboxUpdate(app()) {
+            @Override
+            protected void startCheck() {
+                // no manifest fetch from a unit test
+            }
+        });
         JukeboxApp.init(app());
         viewManager = ViewManager.instance(app());
         viewManager.register(PlaybackView.class, Activity.class);
@@ -212,6 +241,13 @@ public class JukeboxStoppedPlayerRecoveryTest {
 
     @After
     public void tearDown() throws Exception {
+        // Airtight: stop the heartbeat and the watchdog loop, then drop every
+        // pending main-looper callback (resume checks, join-screen retries), so
+        // nothing scheduled by this test survives into the next one.
+        if (wired != null) {
+            wired.onEngineReleased();
+        }
+        new Handler(Looper.getMainLooper()).removeCallbacksAndMessages(null);
         JukeboxMode.setRoomActive(false);
         JukeboxMode.setSongSet(false);
         if (room != null) {
@@ -222,6 +258,7 @@ public class JukeboxStoppedPlayerRecoveryTest {
         }
         JukeboxForeground.resetForTests();
         JukeboxForeground.setTestOverride(null);
+        JukeboxUpdate.resetForTests();
         resetSingleton(JukeboxRoom.class, "sInstance");
         resetSingleton(PlaybackPresenter.class, "sInstance");
         resetSingleton(ViewManager.class, "sInstance");
