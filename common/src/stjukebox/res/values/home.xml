@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- TV home screen (home-menu PR 1 of 3). Lives in common so the Compose
+         home screen (same module) can read them via common.R. -->
+    <string translatable="false" name="jukebox_home_title"><![CDATA[Jukebox]]></string>
+    <string translatable="false" name="jukebox_home_subtitle"><![CDATA[Pick a room to play on this TV]]></string>
+    <string translatable="false" name="jukebox_home_join"><![CDATA[Join room]]></string>
+    <string translatable="false" name="jukebox_home_join_sub"><![CDATA[Enter the 6-letter code from your phone]]></string>
+    <string translatable="false" name="jukebox_home_create"><![CDATA[Create room]]></string>
+    <string translatable="false" name="jukebox_home_create_sub"><![CDATA[Start a room on this TV — phones join by QR]]></string>
+    <string translatable="false" name="jukebox_home_recent"><![CDATA[Recent rooms]]></string>
+    <string translatable="false" name="jukebox_home_recent_empty"><![CDATA[No recent rooms yet — join or create one]]></string>
+    <string translatable="false" name="jukebox_home_settings"><![CDATA[Settings]]></string>
+    <string translatable="false" name="jukebox_home_settings_sub"><![CDATA[App settings]]></string>
+    <string translatable="false" name="jukebox_home_join_code_title"><![CDATA[Join existing room]]></string>
+    <string translatable="false" name="jukebox_home_join_code_hint"><![CDATA[6-letter code, e.g. TAUGHT]]></string>
+    <string translatable="false" name="jukebox_home_join_button"><![CDATA[Join]]></string>
+    <string translatable="false" name="jukebox_home_joining"><![CDATA[Joining…]]></string>
+    <string translatable="false" name="jukebox_home_join_not_found"><![CDATA[Room not found — check the code and try again]]></string>
+    <string translatable="false" name="jukebox_home_join_too_many"><![CDATA[Too many tries — wait a bit and try again]]></string>
+    <string translatable="false" name="jukebox_home_join_invalid"><![CDATA[Enter the 6-letter room code]]></string>
+    <string translatable="false" name="jukebox_home_join_offline"><![CDATA[Could not reach the jukebox — try again]]></string>
+</resources>

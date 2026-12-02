@@ -32,9 +32,11 @@ public class JukeboxFlavorTest {
 
     @Test
     public void versionCodeIsTheFlavorOverride() throws Exception {
-        // Build 2477: the stjukebox flavor carries its own versionCode on top
-        // of defaultConfig's 2464, so other flavors stay unaffected.
-        assertEquals(2507, RuntimeEnvironment.getApplication().getPackageManager()
+        // Build 2508: the stjukebox flavor carries its own versionCode,
+        // matching defaultConfig's 2508 (2507 is PR #62's skip fix, now on
+        // jukebox-p0-tv). PR #63 also claims 2508; whichever of #58/#63
+        // merges second bumps past it. Other flavors stay unaffected.
+        assertEquals(2508, RuntimeEnvironment.getApplication().getPackageManager()
                 .getPackageInfo(RuntimeEnvironment.getApplication().getPackageName(), 0).versionCode);
     }
 

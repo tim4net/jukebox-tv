@@ -3,11 +3,12 @@
     xmlns:tools="http://schemas.android.com/tools">
 
     <application>
-        <!-- The only launcher entry: the TV join screen (QR + code).
+        <!-- The only launcher entry: the TV home screen (home-menu PR 1).
              singleTask: repeat launches (launcher/am start/monkey) reuse the same
-             instance (onNewIntent re-attaches to the room) instead of stacking. -->
+             instance (onNewIntent forwards to the lobby when a room is live)
+             instead of stacking. -->
         <activity
-            android:name="net.tfour.jukebox.JukeboxJoinActivity"
+            android:name="net.tfour.jukebox.home.JukeboxHomeActivity"
             android:banner="@mipmap/app_banner"
             android:icon="@mipmap/app_icon"
             android:exported="true"
@@ -17,6 +18,26 @@
             android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
             tools:ignore="LockedOrientationActivity">
             <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- The join screen (QR + code) is no longer the launcher: it is the
+             lobby a live room is watched from, reached from the home screen.
+             It keeps its singleTask/landscape/theme: repeat navigations to
+             the lobby reuse the same instance (onNewIntent re-attaches to
+             the room) instead of stacking. Strip its launcher intent-filter
+             the same way SplashActivity's is stripped below. -->
+        <activity
+            android:name="net.tfour.jukebox.JukeboxJoinActivity"
+            android:launchMode="singleTask"
+            android:screenOrientation="landscape"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
+            tools:ignore="LockedOrientationActivity"
+            tools:node="merge">
+            <intent-filter tools:node="remove">
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
                 <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
