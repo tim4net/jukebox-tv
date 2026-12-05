@@ -77,7 +77,7 @@ android {
         applicationId "app.smarttube"
         minSdkVersion project.properties.minSdkVersion
         targetSdkVersion project.properties.targetSdkVersion
-        versionCode 2504
+        versionCode 2510
         versionName "32.68"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField "long", "TIMESTAMP", System.currentTimeMillis() + "L"
@@ -140,6 +140,11 @@ android {
         debug {
             if (keystorePropertiesFile.exists()) {
                 signingConfig signingConfigs.release
+            }
+            // debug-only: add x86_64 so the universal debug APK can install on the
+            // x86_64 CI emulator; AGP merges buildType abiFilters with defaultConfig's
+            ndk {
+                abiFilters "x86_64"
             }
         }
     }
@@ -205,7 +210,7 @@ android {
             targetSdkVersion project.properties.compileSdkVersion
             // Jukebox builds on top of the shared versionCode; keep the other
             // flavors at defaultConfig's version.
-            versionCode 2504
+            versionCode 2510
             // Submodule deps (youtubeapi) have no stjukebox flavor; fall back to ststable
             matchingFallbacks = ['ststable']
         }

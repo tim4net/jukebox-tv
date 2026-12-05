@@ -33,9 +33,9 @@ public class JukeboxFlavorTest {
     @Test
     public void versionCodeIsTheFlavorOverride() throws Exception {
         // The stjukebox flavor carries its own versionCode on top of
-        // defaultConfig's; both are 2504 so the CI APK installs over the
-        // gazebo TV's 2503 (and so the other flavors stay unaffected).
-        assertEquals(2504, RuntimeEnvironment.getApplication().getPackageManager()
+        // defaultConfig's; both are 2510, sequencing after #63 (2508) and
+        // #58 (2509) in Del's merge order, so other flavors stay unaffected.
+        assertEquals(2510, RuntimeEnvironment.getApplication().getPackageManager()
                 .getPackageInfo(RuntimeEnvironment.getApplication().getPackageName(), 0).versionCode);
     }
 

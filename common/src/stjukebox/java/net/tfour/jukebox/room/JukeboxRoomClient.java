@@ -497,6 +497,11 @@ public class JukeboxRoomClient {
         return mCurrentVideoId;
     }
 
+    /** Song id of the room's current song (play- or snapshot-sourced), or null when none. */
+    public String getCurrentSongId() {
+        return mCurrentSongId;
+    }
+
     /**
      * Sets the volume stepper (phone volume control, slice 2). Pass null to
      * restore the no-op: volume messages are then ignored. Safe to call any
