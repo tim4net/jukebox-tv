@@ -28,6 +28,11 @@ adb_t shell monkey -p net.tfour.jukebox -c android.intent.category.LEANBACK_LAUN
 sleep 20
 test -n "$(adb_t shell pidof net.tfour.jukebox)" || { echo "app process not running after launch"; adb_t logcat -d -t 2000; exit 1; }
 
+# Home screen proof (TV home-menu PR 1): the launcher now shows the home menu,
+# so capture it for the PR. Non-fatal: a missing shot must not fail the smoke run.
+adb_t exec-out screencap -p > home-screen.png || true
+test -s home-screen.png && echo "home-screen.png captured" || echo "home-screen.png missing (non-fatal)"
+
 # Dump logcat (bounded) before grepping: with pipefail, `adb logcat -d | grep -q`
 # can fail via SIGPIPE when grep -q matches early and silently skip the FATAL check.
 log="$(adb_t logcat -d -t 2000)"

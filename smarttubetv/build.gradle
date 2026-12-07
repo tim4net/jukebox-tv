@@ -80,7 +80,7 @@ android {
         applicationId "app.smarttube"
         minSdkVersion project.properties.minSdkVersion
         targetSdkVersion project.properties.targetSdkVersion
-        versionCode 2507
+        versionCode 2508
         versionName "32.68"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField "long", "TIMESTAMP", System.currentTimeMillis() + "L"
@@ -210,10 +210,13 @@ android {
         }
         stjukebox {
             applicationId "net.tfour.jukebox"
+            // Home screen is Compose-for-TV: Compose libraries need minSdk 21.
+            // Fire TV runs API 25+, so nothing the flavor ships on is lost.
+            minSdkVersion 21
             targetSdkVersion project.properties.compileSdkVersion
             // Jukebox builds on top of the shared versionCode; keep the other
             // flavors at defaultConfig's version.
-            versionCode 2507
+            versionCode 2508
             // Submodule deps (youtubeapi) have no stjukebox flavor; fall back to ststable
             matchingFallbacks = ['ststable']
         }
