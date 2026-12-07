@@ -464,6 +464,18 @@ public final class JukeboxRoom {
     }
 
     /**
+     * Server epoch ms at which the room's current song started, or {@code -1}
+     * when unknown. See {@link JukeboxRoomClient#getCurrentSongStartedAtMs}.
+     */
+    public long getCurrentSongStartedAtMs() {
+        JukeboxRoomClient client = mClient;
+        if (client == null || !mActive) {
+            return -1L;
+        }
+        return client.getCurrentSongStartedAtMs();
+    }
+
+    /**
      * Estimated room playback position of {@code videoId} (the current room
      * song), computed from the latest "state" snapshot (song startedAt/paused
      * plus the server clock, advancing with elapsed time) — see

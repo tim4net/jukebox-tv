@@ -81,6 +81,19 @@ public class JukeboxRoomController extends BasePlayerController implements Jukeb
     private String mEndedVideoId;
     /** Song id of {@link #mEndedVideoId}, so a replay of the same video as a new song still opens. */
     private String mEndedSongId;
+    /**
+     * Song id / startedAt (server epoch ms) of the newest room song seen
+     * loaded in the player — the high-water mark a snapshot-sourced room
+     * song is ordered against. A room song that started earlier is a
+     * lagging snapshot (a late "state" naming the previous song, skipped
+     * past and never ended, so the ended-song guard does not cover it):
+     * opening it would cut the song already playing (Bob's post-merge
+     * review of #62). Songs only move forward, so the mark never blocks a
+     * genuine skip. 0/null while no playing song's startedAt is known;
+     * reset when the room goes inactive.
+     */
+    private String mPlayingSongId;
+    private long mPlayingSongStartedAtMs;
     /** VideoId whose load is in flight (seen in onNewVideo, not yet onVideoLoaded). */
     private String mLoadingVideoId;
     /** {@link SystemClock#elapsedRealtime()} when {@link #mLoadingVideoId} was set; 0 while none. */
@@ -252,6 +265,7 @@ public class JukeboxRoomController extends BasePlayerController implements Jukeb
             mEndedVideoId = null; // the room video is (again) the loaded one
             mEndedSongId = null;
             mResumeAfterReturn = false; // the room song really plays: no return resume pending
+            rememberPlayingSong(room);
             rememberProgress(loadedId, player != null ? player.getPositionMs() : -1L);
         } else if (!JukeboxForeground.isAppInForeground()) {
             // Never take over the TV (issue #3): while another app is in use, a
@@ -760,6 +774,8 @@ public class JukeboxRoomController extends BasePlayerController implements Jukeb
         // is stopped or frozen (see runWatchdog); its guards differ below.
         boolean viaWatchdog = via != null && via.startsWith("watchdog");
         if (!JukeboxRoom.isRoomActive()) {
+            mPlayingSongId = null; // a new room session starts with no mark
+            mPlayingSongStartedAtMs = 0L;
             logResume(via, "resume skipped: room inactive (no room to resume)");
             return false;
         }
@@ -774,8 +790,25 @@ public class JukeboxRoomController extends BasePlayerController implements Jukeb
         }
         JukeboxRoom room = JukeboxRoom.instance(ctx);
         String roomVideoId = room.getCurrentVideoId();
+        long roomStartedAtMs = roomVideoId != null ? room.getCurrentSongStartedAtMs() : -1L;
+        if (roomVideoId != null && isLaggingSnapshot(room, roomStartedAtMs)) {
+            // A late snapshot named the previous song (skipped past, never
+            // ended) and the client adopted it. Opening it would cut the
+            // newer song already playing — the hole #62's dropped audible
+            // deferral left. Refuse before the stale-marker clearing below:
+            // the loaded song keeps its marker and heartbeat, and the room's
+            // genuine next snapshot re-adopts the playing song. Retrying this
+            // state cannot help; a newer snapshot is a new room event.
+            logResume(via, "lagging snapshot ignored: room song " + roomVideoId
+                    + " (song " + room.getCurrentSongId() + ", startedAt " + roomStartedAtMs
+                    + ") started before the playing song " + mPlayingSongId
+                    + " (startedAt " + mPlayingSongStartedAtMs
+                    + "); not opening it over the current song");
+            return false;
+        }
         if (mLoadedVideoId != null) {
             if (hasLiveEngine() && mLoadedVideoId.equals(roomVideoId)) {
+                rememberPlayingSong(room);
                 // The room's current song is really loaded in a live player: the
                 // release never happened (or a new engine loaded it again).
                 // 2505: except for the watchdog, which only asks when that loaded
@@ -883,6 +916,37 @@ public class JukeboxRoomController extends BasePlayerController implements Jukeb
         openRoomVideo(roomVideoId, "room song active but player idle" + viaSuffix(via),
                 pendingPosMs(roomVideoId));
         return false;
+    }
+
+    /**
+     * Records the room song now loaded in the player as the newest playing
+     * song (see {@link #mPlayingSongStartedAtMs}). Only a larger startedAt
+     * moves the mark: songs only move forward.
+     */
+    private void rememberPlayingSong(JukeboxRoom room) {
+        long startedAt = room.getCurrentSongStartedAtMs();
+        if (startedAt > mPlayingSongStartedAtMs) {
+            mPlayingSongStartedAtMs = startedAt;
+            mPlayingSongId = room.getCurrentSongId();
+        }
+    }
+
+    /**
+     * True while the room's current song comes from a lagging snapshot: it
+     * started (server startedAt) before the newest song seen playing, and
+     * it is not that song. Only snapshot-sourced songs can lag — a "play"
+     * is authoritative — and an unknown startedAt on either side keeps the
+     * usual behavior.
+     */
+    private boolean isLaggingSnapshot(JukeboxRoom room, long roomStartedAtMs) {
+        if (!room.isSongFromState() || mPlayingSongStartedAtMs <= 0L || roomStartedAtMs <= 0L) {
+            return false;
+        }
+        if (roomStartedAtMs >= mPlayingSongStartedAtMs) {
+            return false;
+        }
+        String songId = room.getCurrentSongId();
+        return songId == null || !songId.equals(mPlayingSongId);
     }
 
     /**
@@ -1052,6 +1116,10 @@ public class JukeboxRoomController extends BasePlayerController implements Jukeb
         if (mSuppressReports || isEndedSong(room, roomVideoId)) {
             resetWatchdogSample();
             return; // end already reported: the server advances the room
+        }
+        if (isLaggingSnapshot(room, room.getCurrentSongStartedAtMs())) {
+            resetWatchdogSample();
+            return; // the room song is a lagging snapshot's: never reopen it over the playing song
         }
         if (!roomVideoId.equals(mWatchdogBudgetVideoId)) {
             resetWatchdogBudget(roomVideoId);

@@ -489,6 +489,25 @@ public class JukeboxRoomClient {
     }
 
     /**
+     * Server epoch ms at which the room's current song started (the latest
+     * snapshot's {@code startedAt} for that song), or {@code -1} when unknown
+     * (no snapshot names the current song, or it carried no startedAt).
+     * Songs only move forward, so this orders room songs: a snapshot naming
+     * a song with an older startedAt than the song already playing is a
+     * lagging snapshot, never a skip. The protocol carries no sequence
+     * number; startedAt is its ordering field. Lock-free, same record as
+     * {@link #roomPositionMs}.
+     */
+    public long getCurrentSongStartedAtMs() {
+        RoomPosition snap = mPosition;
+        String current = mCurrentVideoId;
+        if (current == null || !current.equals(snap.videoId) || snap.startedAtMs <= 0L) {
+            return -1L;
+        }
+        return snap.startedAtMs;
+    }
+
+    /**
      * Estimated room playback position of {@code videoId} — the song the latest
      * "state" snapshot names. A playing room is {@code serverNow - startedAt},
      * and that server clock advances by {@link SystemClock#elapsedRealtime()}
