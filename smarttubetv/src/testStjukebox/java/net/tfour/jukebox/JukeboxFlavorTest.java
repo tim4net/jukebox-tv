@@ -32,9 +32,7 @@ public class JukeboxFlavorTest {
 
     @Test
     public void versionCodeIsTheFlavorOverride() throws Exception {
-        // Build 2477: the stjukebox flavor carries its own versionCode on top
-        // of defaultConfig's 2464, so other flavors stay unaffected.
-        assertEquals(2507, RuntimeEnvironment.getApplication().getPackageManager()
+        assertEquals(BuildConfig.VERSION_CODE, RuntimeEnvironment.getApplication().getPackageManager()
                 .getPackageInfo(RuntimeEnvironment.getApplication().getPackageName(), 0).versionCode);
     }
 

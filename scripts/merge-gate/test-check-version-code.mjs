@@ -280,3 +280,25 @@ test("the check needs only git and finishes well under 10 s", (t) => {
   assert.equal(r.status, 1);
   assert.ok(elapsed < 10_000, `the check took ${elapsed.toFixed(0)} ms`);
 });
+
+test("gradle.properties is the repo's only versionCode source", () => {
+  const read = (path) => readFileSync(join(ROOT, path), "utf8");
+  const props = read(PROPS);
+  const build = read("smarttubetv/build.gradle");
+  const flavorTest = read(
+    "smarttubetv/src/testStjukebox/java/net/tfour/jukebox/JukeboxFlavorTest.java",
+  );
+  const [line, ...more] = props
+    .split("\n")
+    .filter((l) => l.startsWith(`${KEY}=`));
+  assert.equal(more.length, 0, "JUKEBOX_VERSION_CODE must be defined once");
+  assert.match(line, new RegExp(`^${KEY}=[1-9][0-9]*$`));
+  const statements = build.match(/^\s*versionCode\s+\S+/gm) ?? [];
+  assert.equal(statements.length, 2);
+  for (const statement of statements) {
+    assert.doesNotMatch(statement, /\d|"/, statement);
+  }
+  assert.match(build, new RegExp(`properties\\.${KEY}\\)`));
+  assert.doesNotMatch(flavorTest, /assertEquals\(\s*\d+/);
+  assert.match(flavorTest, /assertEquals\(BuildConfig\.VERSION_CODE,/);
+});
