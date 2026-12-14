@@ -120,15 +120,19 @@ How it decides:
   commits since the merge base (so a docs-only PR that is behind the base
   still passes), with rename detection off (so a source file moved into
   `docs/` still counts).
-- **Exit 0**: the number is greater; or no app code changed; or one of the
-  two sides has no `JUKEBOX_VERSION_CODE` in `gradle.properties`, so there
-  is nothing to compare against — the base tip predates the single source,
-  or the branch does, or the branch targets a branch that has no such
-  property (`master`: the weekly upstream-merge push goes through this
-  hook too and must not be told to rebase onto `jukebox-p0-tv`).
-- **Exit 1**: the number is not above the base tip; the value is not a
-  plain integer or is defined more than once; the base ref cannot be
-  resolved (fetch it, or pass one).
+- **Exit 0**: the number is greater; or no app code changed; or the base tip
+  has no `JUKEBOX_VERSION_CODE` in `gradle.properties` (predates the single
+  source); or both `HEAD` and the merge base with the base branch lack
+  `JUKEBOX_VERSION_CODE` (a branch forked before the single source, or a
+  branch that targets a branch without it such as `master` — the weekly
+  upstream-merge push goes through this hook too and must not be told to
+  rebase onto `jukebox-p0-tv`).
+- **Exit 1**: the number is not above the base tip; `JUKEBOX_VERSION_CODE`
+  was deleted on `HEAD` after being present at the merge base; the line on
+  either side is non-canonical (leading whitespace, spaces around `=`, or
+  `:` / space separators), is not a positive plain integer (`>= 1`), or is
+  defined more than once; or the base ref cannot be resolved (fetch it, or
+  pass one).
 - **Exit 1** as well when the branch and the base share no history (no
   merge base, so nothing to diff against): the message says to pass the
   base the branch actually targets. **Exit 2** (usage) for more than one
