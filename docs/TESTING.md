@@ -33,6 +33,7 @@ never affect upstream flavors. There is also an instrumented-ish `emulator-smoke
 | --- | --- |
 | `JukeboxFlavorTest.applicationIdIsJukebox` | the stjukebox flavor really builds with applicationId `net.tfour.jukebox` (guards against flavor regressions that would break updates/launcher intents) |
 | `JukeboxFlavorTest.appNameIsJukebox` | the merged resources resolve `app_name` to "Jukebox" (flavor res overlay works) |
+| `JukeboxFlavorTest.versionCodeIsTheFlavorOverride` | the merged manifest's `versionCode` equals `BuildConfig.VERSION_CODE`; both come from `JUKEBOX_VERSION_CODE` in `gradle.properties` and the test carries no literal, so a bump cannot leave them out of sync (`scripts/check-version-code.sh` checks the number against the base branch, see "Merge gate" below) |
 | `PlaybackStartSmokeTest.openVideoStartsPlaybackActivity` | player start path without network: `PlaybackPresenter.instance()` is constructible, `openVideo(videoId)` does not throw with no player view (video is queued as pending in `VideoLoaderController`), the current video is set, and `ViewManager` dispatches a launch intent for the **real** `PlaybackActivity` (the same registration `MainApplication` performs). Static singletons (`ViewManager`, `PlaybackPresenter`) are reset first because Robolectric gives each test a fresh Application while singletons keep the stale one. |
 
 ### common/src/testStjukebox/java/
@@ -48,6 +49,40 @@ never affect upstream flavors. There is also an instrumented-ish `emulator-smoke
 | --- | --- |
 | `common/src/test/.../SuggestionsControllerTest.mixAutoplayPrefersInMixItemOverSection` | autoplay queue prefers the in-mix next item over section suggestions |
 | `common/src/test/.../ScreensaverManagerTest` (10 tests) | screensaver dim/timeout state machine against the real `MotherActivity` lifecycle |
+
+### Merge gate: `node --test scripts/merge-gate/test-*.mjs`
+
+No Gradle, no Android SDK. `test-risky-paths.mjs` and `test-pitest-check.mjs`
+cover the two merge-gate jobs (`.github/merge-gate.md`).
+
+`test-check-version-code.mjs` (25 tests) covers `scripts/check-version-code.sh`
+on real temporary git repos under the git-ignored `tmp/`:
+
+- equal to or below the base tip with an app-code change fails with the exact
+  message `versionCode 2506 is not above jukebox-p0-tv's 2507. Rebase and set JUKEBOX_VERSION_CODE=2508 in gradle.properties.`; above it passes
+- the number is read at the base branch's tip, not at the merge base; a
+  docs-only PR that is behind the base passes without a bump
+- docs, tests, scripts and CI files are not app code; build files, resources,
+  manifests, submodule pointers and a source file moved out of the app tree are
+- a value that is not a positive plain integer (including `0`), a non-canonical
+  line (leading whitespace, whitespace around `=`, or `:` / space separators on
+  either side), a duplicated key, deleting the key after the merge base had it,
+  and an unknown base ref fail closed; exit 0 when missing applies only when
+  the base tip lacks the key or both `HEAD` and the merge base lack it (e.g.
+  pre-single-source branches and the weekly upstream-merge branch targeting
+  `master`)
+- a malformed value on the base tip, a base that shares no history with the
+  branch (no merge base) and more than one argument (usage, exit 2) each fail
+  with their own message
+- a stale PR (no key) is let through only until it merges the base: the merge
+  result carries the base's number and fails, which is what CI's merge commit
+  does for every PR
+- base ref from the argument, then `BASE_REF`, then the default
+- the real pre-push hook refuses the lower number and runs the check before its
+  `SKIP_MUTATION` exit
+- `gradle.properties` is the repo's only `versionCode` source (no literal in
+  `smarttubetv/build.gradle` or `JukeboxFlavorTest`)
+- one run stays under 10 s (measured with a monotonic clock)
 
 ## CI emulator smoke test (`.github/workflows/build-apks.yml`, job `emulator-smoke`)
 

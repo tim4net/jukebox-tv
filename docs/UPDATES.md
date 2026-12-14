@@ -106,6 +106,39 @@ scoped token exists.
   the bump — but if we ever build two releases from the same upstream code, we must bump past the
   previously published value.
 
+## versionCode: one source, and always above the base branch
+
+`JUKEBOX_VERSION_CODE` in `gradle.properties` is the only place the number
+is written. `defaultConfig` and the `stjukebox` flavor in
+`smarttubetv/build.gradle` both read it, and `JukeboxFlavorTest` asserts the
+built manifest against `BuildConfig.VERSION_CODE`, so a bump is a one-line
+change:
+
+```
+JUKEBOX_VERSION_CODE=2508
+```
+
+The "strictly increase" rule above is enforced before a push lands.
+`scripts/check-version-code.sh` (git + grep, about 60 ms) fails when a branch
+changes app code and its number is not above the one on the current tip of
+`jukebox-p0-tv`:
+
+```
+versionCode 2506 is not above jukebox-p0-tv's 2507. Rebase and set JUKEBOX_VERSION_CODE=2508 in gradle.properties.
+```
+
+It runs from the merge-gate pre-push hook. What counts as app code, the other
+cases, and the not-yet-wired CI step are in `.github/merge-gate.md`. Pick the
+next number from the base branch's `gradle.properties` after rebasing, never
+from the branch you started on.
+
+The check only re-runs when a PR's own branch is pushed, so two open PRs can
+still claim the same number until one of them merges. Closing that needs
+"Require branches to be up to date before merging" on `jukebox-p0-tv`: the
+*Update branch* button then re-runs the check against the new base tip. That
+setting is the repo owner's call; the check itself does not change branch
+protection.
+
 ## What the Fire TV user sees
 
 Android does not allow silent installs for sideloaded apps. The updater downloads the APK with

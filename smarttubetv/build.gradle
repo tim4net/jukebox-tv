@@ -52,6 +52,8 @@ if (new File("${projectDir}/google-services.json").exists() && !gradleTaskReques
     apply plugin: 'com.google.firebase.crashlytics'
 }
 
+def jukeboxVersionCode = Integer.parseInt(project.properties.JUKEBOX_VERSION_CODE)
+
 android {
     // FIX: Default interface methods are only supported starting with Android N (--min-api 24)
     compileOptions {
@@ -80,7 +82,7 @@ android {
         applicationId "app.smarttube"
         minSdkVersion project.properties.minSdkVersion
         targetSdkVersion project.properties.targetSdkVersion
-        versionCode 2507
+        versionCode jukeboxVersionCode
         versionName "32.68"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField "long", "TIMESTAMP", System.currentTimeMillis() + "L"
@@ -211,9 +213,7 @@ android {
         stjukebox {
             applicationId "net.tfour.jukebox"
             targetSdkVersion project.properties.compileSdkVersion
-            // Jukebox builds on top of the shared versionCode; keep the other
-            // flavors at defaultConfig's version.
-            versionCode 2507
+            versionCode jukeboxVersionCode
             // Submodule deps (youtubeapi) have no stjukebox flavor; fall back to ststable
             matchingFallbacks = ['ststable']
         }

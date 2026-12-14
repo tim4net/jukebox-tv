@@ -90,6 +90,102 @@ BASE_SHA=$(git merge-base HEAD origin/jukebox-p0-tv) node scripts/merge-gate/ris
 node --test scripts/merge-gate/test-risky-paths.mjs
 ```
 
+## Version-code check (jukebox-tv#64)
+
+`scripts/check-version-code.sh` is the cheapest check of the gate: POSIX
+sh, git + grep only, no Gradle, about 60 ms.
+
+**Rule.** A branch that changes app code must carry a
+`JUKEBOX_VERSION_CODE` (in `gradle.properties` — the single source; both
+`versionCode` spots in `smarttubetv/build.gradle` and `JukeboxFlavorTest`
+read it) that is **greater** than the one on the current tip of the base
+branch. Equal or lower fails with exit 1 and names the fix:
+
+```
+versionCode 2506 is not above jukebox-p0-tv's 2507. Rebase and set JUKEBOX_VERSION_CODE=2508 in gradle.properties.
+```
+
+How it decides:
+
+- **Base ref**: the argument, then the `BASE_REF` variable, default
+  `origin/jukebox-p0-tv`. The number is read at the base branch's **tip**,
+  not at the merge base, so it is compared against what is about to be
+  merged on top of.
+- **App code** is defined once, in the script (`NOT_APP_CODE`):
+  everything is app code except `docs/`, `images/`, `scripts/`,
+  `.github/`, `.githooks/`, `.reuse/`, `fastlane/`, markdown and licence
+  files, the root `.gitignore`, `.gitmodules` and `crowdin.yml`, and the
+  `src/test*` / `src/androidTest*` source sets. A path the list has never
+  seen counts as app code. The changed-file list is the branch's own
+  commits since the merge base (so a docs-only PR that is behind the base
+  still passes), with rename detection off (so a source file moved into
+  `docs/` still counts).
+- **Exit 0**: the number is greater; or no app code changed; or the base tip
+  has no `JUKEBOX_VERSION_CODE` in `gradle.properties` (predates the single
+  source); or both `HEAD` and the merge base with the base branch lack
+  `JUKEBOX_VERSION_CODE` (a branch forked before the single source, or a
+  branch that targets a branch without it such as `master` — the weekly
+  upstream-merge push goes through this hook too and must not be told to
+  rebase onto `jukebox-p0-tv`).
+- **Exit 1**: the number is not above the base tip; `JUKEBOX_VERSION_CODE`
+  was deleted on `HEAD` after being present at the merge base; the line on
+  either side is non-canonical (leading whitespace, spaces around `=`, or
+  `:` / space separators), is not a positive plain integer (`>= 1`), or is
+  defined more than once; or the base ref cannot be resolved (fetch it, or
+  pass one).
+- **Exit 1** as well when the branch and the base share no history (no
+  merge base, so nothing to diff against): the message says to pass the
+  base the branch actually targets. **Exit 2** (usage) for more than one
+  argument.
+
+A `jukebox-p0-tv` PR that predates the single source is still caught: as
+soon as it merges or rebases onto the base it carries the base's number
+and fails with the message above — and in CI the merge commit does that
+for it (see below).
+
+Run it by hand and run its tests (real temporary git repos under the
+git-ignored `tmp/`):
+
+```
+scripts/check-version-code.sh
+scripts/check-version-code.sh origin/some-other-branch
+node --test scripts/merge-gate/test-check-version-code.mjs
+```
+
+The pre-push hook runs it **before** it looks at `SKIP_MUTATION`, so
+skipping the mutation check never skips this one.
+
+**In CI — not wired yet.** No workflow calls the script today; this PR
+adds no workflow and no `push` trigger. The cheap per-PR `risky-paths` job
+above (or a sibling job in the same file) can call it with one step. The
+job already checks out with `fetch-depth: 0`, which brings every branch as
+`origin/<name>`, and it already runs on `opened`, `synchronize` and
+`reopened`:
+
+```yaml
+      - name: Version-code check
+        env:
+          BASE_REF: origin/${{ github.event.pull_request.base.ref }}
+        run: sh scripts/check-version-code.sh
+```
+
+Pass the base *branch name*, as above, not `base.sha`: the script compares
+against the branch tip and prints the branch name in its message. On a
+`pull_request` checkout `HEAD` is the PR merge commit, which works as is
+(merge base = base tip, so the diff is the PR's own change). If the base
+ref is missing the step fails closed with `cannot resolve base ref`.
+
+**Known gap: two open PRs that claim the same number.** A PR gets a
+`synchronize` event only when its own branch is pushed to, never when the
+base branch moves under it. If two open PRs both carry 2508 and one of
+them merges, the other one's last run is still green until its next push;
+the local hook only sees pushes too. Closing that needs **"Require
+branches to be up to date before merging"** on the `jukebox-p0-tv`
+protection rule: the *Update branch* button then produces a `synchronize`
+event, the check re-runs against the new base tip and fails with the
+message above. Switching that setting on is the repo owner's call; this
+PR does not change branch protection.
+
 ## Proof
 
 - Demo PRs (linked in the gate PR): one passing case (a covered change —
