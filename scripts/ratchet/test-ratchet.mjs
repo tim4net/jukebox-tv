@@ -1,9 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   compare,
   isJukeboxPath,
@@ -207,7 +208,7 @@ test("isRatchetInput covers Jukebox sources and lint baselines wherever they liv
   assert.equal(isRatchetInput(".metrics/ratchet.json"), false);
 });
 
-const SCRIPT = new URL("./ratchet.mjs", import.meta.url).pathname;
+const SCRIPT = fileURLToPath(new URL("./ratchet.mjs", import.meta.url));
 const BASELINE = ".metrics/ratchet.json";
 const SRC = "common/src/stjukebox/java/net/tfour/jukebox/A.java";
 const LAYOUT = "smarttubetv/src/stjukebox/res/layout/a.xml";
@@ -426,10 +427,12 @@ test("check refuses without a baseline", posixOnly, (t) => {
 });
 
 test("check fails closed when jscpd is not installed", posixOnly, (t) => {
-  const { repo, env } = setup(t);
-  const where = (tool) => dirname(spawnSync("sh", ["-c", `command -v ${tool}`], { encoding: "utf8" }).stdout.trim());
-  const path = [dirname(process.execPath), where("git")].join(delimiter);
-  const result = ratchet(repo, { ...env, PATH: path }, "check");
+  const { repo, env, dir } = setup(t);
+  const bin = join(dir, "git-only");
+  const git = spawnSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim();
+  mkdirSync(bin);
+  symlinkSync(git, join(bin, "git"));
+  const result = ratchet(repo, { ...env, PATH: bin }, "check");
   assert.equal(result.status, 2, result.stderr);
   assert.match(result.stderr, /jscpd[^\n]*not found/);
 });
@@ -461,9 +464,9 @@ test("regenerate names the numbers it raised above the previous baseline", posix
   assert.equal(ratchet(repo, env, "check").status, 0);
 });
 
-const HOOK = new URL("../../.githooks/pre-push", import.meta.url).pathname;
-const LIB = new URL("./lib.mjs", import.meta.url).pathname;
-const MERGE_GATE = new URL("../merge-gate/", import.meta.url).pathname;
+const HOOK = fileURLToPath(new URL("../../.githooks/pre-push", import.meta.url));
+const LIB = fileURLToPath(new URL("./lib.mjs", import.meta.url));
+const MERGE_GATE = fileURLToPath(new URL("../merge-gate/", import.meta.url));
 const REAL_FILES = {
   ".githooks/pre-push": HOOK,
   "scripts/ratchet/ratchet.mjs": SCRIPT,
