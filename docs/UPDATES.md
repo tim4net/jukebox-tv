@@ -132,6 +132,13 @@ cases, and the not-yet-wired CI step are in `.github/merge-gate.md`. Pick the
 next number from the base branch's `gradle.properties` after rebasing, never
 from the branch you started on.
 
+The check only re-runs when a PR's own branch is pushed, so two open PRs can
+still claim the same number until one of them merges. Closing that needs
+"Require branches to be up to date before merging" on `jukebox-p0-tv`: the
+*Update branch* button then re-runs the check against the new base tip. That
+setting is the repo owner's call; the check itself does not change branch
+protection.
+
 ## What the Fire TV user sees
 
 Android does not allow silent installs for sideloaded apps. The updater downloads the APK with
