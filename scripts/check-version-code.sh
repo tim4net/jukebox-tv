@@ -16,7 +16,8 @@ fail() {
 }
 
 key_line() {
-  git show "$1:$PROPERTY_FILE" 2>/dev/null | grep "^$PROPERTY_KEY=" || true
+  git show "$1:$PROPERTY_FILE" 2>/dev/null \
+    | grep -E "^[[:space:]]*$PROPERTY_KEY([[:space:]]*[=:]|[[:space:]]|$)" || true
 }
 
 plain_integer() {
@@ -54,16 +55,19 @@ if [ -z "$BASE_LINE" ]; then
   printf '%s has no %s in %s (it predates the single source) — versionCode not checked.\n' "$BASE_NAME" "$PROPERTY_KEY" "$PROPERTY_FILE"
   exit 0
 fi
-BASE_CODE="${BASE_LINE#*=}"
+BASE_CODE="${BASE_LINE#"$PROPERTY_KEY="}"
 plain_integer "$BASE_CODE" \
   || fail "$PROPERTY_KEY on $BASE_NAME is not a plain integer: '$BASE_LINE' (expected $PROPERTY_KEY=<integer> once in $PROPERTY_FILE)."
 
 HEAD_LINE="$(key_line HEAD)"
 if [ -z "$HEAD_LINE" ]; then
+  if [ -n "$(key_line "$MERGE_BASE")" ]; then
+    fail "$PROPERTY_KEY is missing from $PROPERTY_FILE on HEAD (it was present at the merge base with $BASE_NAME). Restore $PROPERTY_KEY=$((BASE_CODE + 1)) in $PROPERTY_FILE."
+  fi
   printf 'HEAD has no %s in %s (it predates the single source, or it targets a branch without it) — versionCode not checked.\n' "$PROPERTY_KEY" "$PROPERTY_FILE"
   exit 0
 fi
-HEAD_CODE="${HEAD_LINE#*=}"
+HEAD_CODE="${HEAD_LINE#"$PROPERTY_KEY="}"
 plain_integer "$HEAD_CODE" \
   || fail "$PROPERTY_KEY on HEAD is not a plain integer: '$HEAD_LINE' (expected $PROPERTY_KEY=<integer> once in $PROPERTY_FILE)."
 

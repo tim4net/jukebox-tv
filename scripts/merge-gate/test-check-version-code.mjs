@@ -215,14 +215,66 @@ test("a source file moved out of the app tree still counts as app code", (t) => 
   assert.equal(run(dir).status, 1);
 });
 
-test("a branch without JUKEBOX_VERSION_CODE is not comparable and is let through", (t) => {
+test("a branch forked before JUKEBOX_VERSION_CODE is not comparable and is let through", (t) => {
   const dir = repo(t, {
-    forkCode: "2507",
-    head: [{ [PROPS]: "android.useAndroidX=true\n", ...APP_CHANGE }],
+    forkCode: null,
+    base: [{ [PROPS]: withCode("2507"), ...APP_CHANGE }],
+    head: [APP_CHANGE],
   });
   const r = run(dir);
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /HEAD has no JUKEBOX_VERSION_CODE/);
+});
+
+test("deleting JUKEBOX_VERSION_CODE after the single source fails closed", (t) => {
+  for (const props of ["android.useAndroidX=true\n", null]) {
+    const r = run(
+      repo(t, { forkCode: "2507", head: [{ [PROPS]: props, ...APP_CHANGE }] }),
+    );
+    assert.equal(r.status, 1, String(props));
+    assert.equal(
+      r.stderr,
+      "JUKEBOX_VERSION_CODE is missing from gradle.properties on HEAD (it was present at the merge base with jukebox-p0-tv). Restore JUKEBOX_VERSION_CODE=2508 in gradle.properties.\n",
+    );
+  }
+});
+
+test("non-canonical JUKEBOX_VERSION_CODE lines fail closed on HEAD", (t) => {
+  const variants = [
+    `${KEY} = 2506\n`,
+    `${KEY} =2508\n`,
+    `${KEY}:2506\n`,
+    `${KEY} : 2506\n`,
+    `  ${KEY}=2506\n`,
+    `  ${KEY}=2508\n`,
+    `${KEY} 2506\n`,
+    `${KEY}\n`,
+  ];
+  for (const props of variants) {
+    const r = run(
+      repo(t, { forkCode: "2507", head: [{ [PROPS]: props, ...APP_CHANGE }] }),
+    );
+    assert.equal(r.status, 1, JSON.stringify(props));
+    assert.match(r.stderr, /on HEAD is not a plain integer/, JSON.stringify(props));
+  }
+});
+
+test("non-canonical JUKEBOX_VERSION_CODE lines fail closed on the base tip", (t) => {
+  for (const props of [`${KEY} = 2507\n`, `${KEY}:2507\n`, `  ${KEY}=2507\n`]) {
+    const r = run(
+      repo(t, {
+        forkCode: "2506",
+        base: [{ [PROPS]: props, ...APP_CHANGE }],
+        head: [{ [PROPS]: withCode("2508"), ...APP_CHANGE }],
+      }),
+    );
+    assert.equal(r.status, 1, JSON.stringify(props));
+    assert.match(
+      r.stderr,
+      /on jukebox-p0-tv is not a plain integer/,
+      JSON.stringify(props),
+    );
+  }
 });
 
 test("a stale PR that merges the base inherits its number and then fails", (t) => {
