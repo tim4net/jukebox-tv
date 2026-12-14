@@ -42,7 +42,7 @@ BASE_NAME="${BASE_NAME#origin/}"
 BASE_TIP="$(git rev-parse --verify --quiet "$BASE_REF^{commit}")" \
   || fail "cannot resolve base ref '$BASE_REF' — fetch it (git fetch origin $BASE_NAME) or pass another one: scripts/check-version-code.sh <base-ref>"
 MERGE_BASE="$(git merge-base "$BASE_TIP" HEAD)" \
-  || fail "no merge base between HEAD and $BASE_NAME."
+  || fail "no merge base between HEAD and $BASE_NAME — not comparable. A branch meant for another base: scripts/check-version-code.sh <base-ref>."
 
 if [ -z "$(git diff --no-renames --name-only "$MERGE_BASE" HEAD | grep -Ev "$NOT_APP_CODE" || true)" ]; then
   printf 'no app code changed since the merge base with %s — versionCode not checked.\n' "$BASE_NAME"

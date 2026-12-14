@@ -279,6 +279,31 @@ test("an unknown base ref fails closed and says how to fetch it", (t) => {
   assert.match(r.stderr, /git fetch origin nope/);
 });
 
+test("a base that shares no history with the branch is not comparable and fails closed", (t) => {
+  const dir = repo(t, {
+    forkCode: "2507",
+    head: [{ [PROPS]: withCode("2508"), ...APP_CHANGE }],
+  });
+  const orphan = git(dir, "commit-tree", "-m", "orphan", "HEAD^{tree}");
+  git(dir, "update-ref", "refs/remotes/origin/orphan", orphan);
+  const r = run(dir, ["origin/orphan"]);
+  assert.equal(r.status, 1);
+  assert.equal(
+    r.stderr,
+    "no merge base between HEAD and orphan — not comparable. A branch meant for another base: scripts/check-version-code.sh <base-ref>.\n",
+  );
+});
+
+test("more than one argument is a usage error", (t) => {
+  const dir = repo(t, { forkCode: "2507" });
+  const r = run(dir, ["origin/one", "origin/two"]);
+  assert.equal(r.status, 2);
+  assert.equal(
+    r.stderr,
+    "usage: scripts/check-version-code.sh [base-ref]\n  base-ref  tip of the branch this branch must outrun: argument, then the BASE_REF variable, default origin/jukebox-p0-tv\n",
+  );
+});
+
 test("a JUKEBOX_VERSION_CODE that is not a plain integer fails closed", (t) => {
   const bad = [
     `${KEY}=\n`,
@@ -296,6 +321,20 @@ test("a JUKEBOX_VERSION_CODE that is not a plain integer fails closed", (t) => {
     assert.equal(r.status, 1, JSON.stringify(props));
     assert.match(r.stderr, /not a plain integer/);
   }
+});
+
+test("a base tip whose JUKEBOX_VERSION_CODE is not a plain integer fails closed", (t) => {
+  const dir = repo(t, {
+    forkCode: "2506",
+    base: [{ [PROPS]: withCode("2508 # next"), ...APP_CHANGE }],
+    head: [{ [PROPS]: withCode("2507"), ...APP_CHANGE }],
+  });
+  const r = run(dir);
+  assert.equal(r.status, 1);
+  assert.equal(
+    r.stderr,
+    "JUKEBOX_VERSION_CODE on jukebox-p0-tv is not a plain integer: 'JUKEBOX_VERSION_CODE=2508 # next' (expected JUKEBOX_VERSION_CODE=<integer> once in gradle.properties).\n",
+  );
 });
 
 test("build files, resources, manifests and submodule pointers are app code", (t) => {
