@@ -389,6 +389,23 @@ test("a base tip whose JUKEBOX_VERSION_CODE is not a plain integer fails closed"
   );
 });
 
+test("JUKEBOX_VERSION_CODE=0 fails closed on both HEAD and base tip", (t) => {
+  const onHead = run(
+    repo(t, { forkCode: "2507", head: [{ [PROPS]: withCode("0"), ...APP_CHANGE }] }),
+  );
+  assert.equal(onHead.status, 1);
+  assert.match(onHead.stderr, /on HEAD is not a plain integer/);
+
+  const onBase = run(
+    repo(t, {
+      forkCode: "0",
+      head: [{ [PROPS]: withCode("1"), ...APP_CHANGE }],
+    }),
+  );
+  assert.equal(onBase.status, 1);
+  assert.match(onBase.stderr, /on jukebox-p0-tv is not a plain integer/);
+});
+
 test("build files, resources, manifests and submodule pointers are app code", (t) => {
   const files = [
     "smarttubetv/build.gradle",
