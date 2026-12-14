@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
+  copyFileSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -15,6 +16,7 @@ import { fileURLToPath } from "node:url";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const SCRIPT = join(ROOT, "scripts", "check-version-code.sh");
+const HOOK = join(ROOT, ".githooks", "pre-push");
 const SCRATCH = join(ROOT, "tmp");
 const BASE = "origin/jukebox-p0-tv";
 const PROPS = "gradle.properties";
@@ -93,6 +95,39 @@ function run(dir, args = [], env = {}) {
 function withCode(code) {
   return `${KEY}=${code}\n`;
 }
+
+function push(t, headCode) {
+  const dir = repo(t, {
+    forkCode: "2507",
+    head: [{ [PROPS]: withCode(headCode), ...APP_CHANGE }],
+  });
+  mkdirSync(join(dir, "scripts"));
+  copyFileSync(SCRIPT, join(dir, "scripts", "check-version-code.sh"));
+  const r = spawnSync("sh", [HOOK], {
+    cwd: dir,
+    encoding: "utf8",
+    env: { ...gitEnv(), SKIP_MUTATION: "1" },
+    input: "",
+  });
+  if (r.error) throw r.error;
+  return { status: r.status, stdout: r.stdout, stderr: r.stderr };
+}
+
+test("the pre-push hook refuses a push whose number is not above the base tip", (t) => {
+  const r = push(t, "2506");
+  assert.equal(r.status, 1);
+  assert.equal(
+    r.stderr,
+    "versionCode 2506 is not above jukebox-p0-tv's 2507. " + NEEDS_2508,
+  );
+});
+
+test("the pre-push hook runs the check before its SKIP_MUTATION exit", (t) => {
+  const r = push(t, "2508");
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /versionCode 2508 is above jukebox-p0-tv's 2507\./);
+  assert.match(r.stdout, /SKIP_MUTATION set/);
+});
 
 test("a PR below the base tip that changes app code fails and names the fix", (t) => {
   const dir = repo(t, {
