@@ -66,6 +66,14 @@ label still runs the real check. The hook fails closed when it cannot
 find the merge-base (fresh clone that hasn't fetched the base): fetch it
 or use the `SKIP_MUTATION=1` escape hatch.
 
+The hook also runs the quality ratchet first (jukebox-tv#48):
+`node scripts/ratchet/ratchet.mjs check` compares the jscpd clone counts
+and the lint-suppression counts of the Jukebox sources with
+`.metrics/ratchet.json` and blocks the push when one went up. It is
+cheap, so `SKIP_MUTATION` does not skip it. What is measured, how to
+lower the baseline and the status of the CRAP ratchet:
+[docs/RATCHET.md](../docs/RATCHET.md).
+
 In an offline sandbox, pass extra Gradle arguments (e.g. a local-repo
 init script) with `MERGE_GATE_GRADLE_ARGS`:
 
