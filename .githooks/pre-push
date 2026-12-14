@@ -21,6 +21,8 @@
 set -e
 cd "$(git rev-parse --show-toplevel)"
 
+node scripts/ratchet/ratchet.mjs check
+
 if [ -n "$SKIP_MUTATION" ]; then
   echo "merge-gate pre-push: SKIP_MUTATION set, mutation check skipped."
   exit 0

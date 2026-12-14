@@ -461,6 +461,64 @@ test("regenerate names the numbers it raised above the previous baseline", posix
   assert.equal(ratchet(repo, env, "check").status, 0);
 });
 
+const HOOK = new URL("../../.githooks/pre-push", import.meta.url).pathname;
+const LIB = new URL("./lib.mjs", import.meta.url).pathname;
+const MERGE_GATE = new URL("../merge-gate/", import.meta.url).pathname;
+const REAL_FILES = {
+  ".githooks/pre-push": HOOK,
+  "scripts/ratchet/ratchet.mjs": SCRIPT,
+  "scripts/ratchet/lib.mjs": LIB,
+  "scripts/merge-gate/pitest-targets.mjs": join(MERGE_GATE, "pitest-targets.mjs"),
+  "scripts/merge-gate/lib.mjs": join(MERGE_GATE, "lib.mjs"),
+};
+
+function hookRepo(t) {
+  const { dir, repo, env } = setup(t);
+  const origin = join(dir, "origin.git");
+  git(dir, "init", "-q", "--bare", origin);
+  const realFiles = Object.entries(REAL_FILES).map(([path, real]) => [path, readFileSync(real, "utf8")]);
+  write(repo, Object.fromEntries(realFiles));
+  chmodSync(join(repo, ".githooks/pre-push"), 0o755);
+  commit(repo, "hook");
+  git(repo, "config", "core.hooksPath", ".githooks");
+  git(repo, "remote", "add", "origin", origin);
+  git(repo, "-c", "core.hooksPath=/dev/null", "push", "-q", "origin", "HEAD:refs/heads/jukebox-p0-tv");
+  return { repo, env, origin };
+}
+
+const push = (repo, env, files, committed = true) => {
+  write(repo, files);
+  if (committed) commit(repo, "change");
+  return spawnSync("git", ["push", "-q", "origin", "HEAD:refs/heads/feature"], { cwd: repo, encoding: "utf8", env });
+};
+
+test("pre-push lets the push through when nothing went up and carries on to the mutation stage", posixOnly, (t) => {
+  const { repo, env } = hookRepo(t);
+  const files = { [LAYOUT]: "<LinearLayout>\n</LinearLayout>\n", "README.md": "docs\n" };
+  const result = push(repo, env, files);
+  const output = result.stdout + result.stderr;
+  assert.equal(result.status, 0, output);
+  assert.match(output, /ratchet: PASS/);
+  assert.match(output, /nothing to mutate/);
+});
+
+test("pre-push blocks the push when a number goes up", posixOnly, (t) => {
+  const { repo, env, origin } = hookRepo(t);
+  const result = push(repo, env, { [B_XML]: "<resources tools:ignore=\"X\" />\n" });
+  const output = result.stdout + result.stderr;
+  assert.notEqual(result.status, 0, output);
+  assert.match(output, /ratchet: FAIL[\s\S]*suppressions\.tools:ignore: baseline 1, now 2/);
+  assert.notEqual(spawnSync("git", ["rev-parse", "-q", "--verify", "refs/heads/feature"], { cwd: origin }).status, 0);
+});
+
+test("pre-push blocks the push when the ratchet cannot measure what is pushed", posixOnly, (t) => {
+  const { repo, env } = hookRepo(t);
+  const result = push(repo, env, { [B_XML]: "<resources />\n" }, false);
+  const output = result.stdout + result.stderr;
+  assert.notEqual(result.status, 0, output);
+  assert.match(output, /uncommitted changes/);
+});
+
 const jscpdInstalled = spawnSync("jscpd", ["--version"], { encoding: "utf8" }).status === 0;
 const needsJscpd = { skip: !jscpdInstalled && "jscpd is not on PATH" };
 const BLOCK = [
