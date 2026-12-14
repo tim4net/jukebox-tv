@@ -215,17 +215,30 @@ test("a source file moved out of the app tree still counts as app code", (t) => 
   assert.equal(run(dir).status, 1);
 });
 
-test("a PR that changes app code but carries no JUKEBOX_VERSION_CODE fails and names the fix", (t) => {
+test("a branch without JUKEBOX_VERSION_CODE is not comparable and is let through", (t) => {
   const dir = repo(t, {
     forkCode: "2507",
     head: [{ [PROPS]: "android.useAndroidX=true\n", ...APP_CHANGE }],
   });
   const r = run(dir);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /HEAD has no JUKEBOX_VERSION_CODE/);
+});
+
+test("a stale PR that merges the base inherits its number and then fails", (t) => {
+  const other = "common/src/stjukebox/java/net/tfour/jukebox/Other.java";
+  const dir = repo(t, {
+    forkCode: null,
+    base: [{ [PROPS]: withCode("2507"), ...APP_CHANGE }],
+    head: [{ [other]: "class Other {}\n" }],
+  });
+  assert.equal(run(dir).status, 0);
+  git(dir, "merge", "-q", "--no-edit", BASE);
+  const r = run(dir);
   assert.equal(r.status, 1);
   assert.equal(
     r.stderr,
-    "HEAD has no JUKEBOX_VERSION_CODE in gradle.properties. " +
-      "Rebase onto jukebox-p0-tv and set JUKEBOX_VERSION_CODE=2508 in gradle.properties.\n",
+    "versionCode 2507 is not above jukebox-p0-tv's 2507. " + NEEDS_2508,
   );
 });
 
@@ -298,7 +311,8 @@ test("build files, resources, manifests and submodule pointers are app code", (t
     "SharedModules",
   ];
   for (const file of files) {
-    const dir = repo(t, { forkCode: "2507", head: [{ [file]: "changed\n" }] });
+    const content = file === PROPS ? withCode("2506") : "changed\n";
+    const dir = repo(t, { forkCode: "2507", head: [{ [file]: content }] });
     const r = run(dir);
     assert.equal(r.status, 1, `${file} must count as app code`);
   }

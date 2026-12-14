@@ -120,13 +120,20 @@ How it decides:
   commits since the merge base (so a docs-only PR that is behind the base
   still passes), with rename detection off (so a source file moved into
   `docs/` still counts).
-- **Exit 0**: the number is greater; or no app code changed; or the base
-  tip has no `JUKEBOX_VERSION_CODE` yet (it predates the single source,
-  there is nothing to compare against).
-- **Exit 1**: the number is not above the base tip; the branch changes app
-  code but carries no `JUKEBOX_VERSION_CODE` (it predates the single
-  source — rebase); the value is not a plain integer or is defined more
-  than once; the base ref cannot be resolved (fetch it, or pass one).
+- **Exit 0**: the number is greater; or no app code changed; or one of the
+  two sides has no `JUKEBOX_VERSION_CODE` in `gradle.properties`, so there
+  is nothing to compare against — the base tip predates the single source,
+  or the branch does, or the branch targets a branch that has no such
+  property (`master`: the weekly upstream-merge push goes through this
+  hook too and must not be told to rebase onto `jukebox-p0-tv`).
+- **Exit 1**: the number is not above the base tip; the value is not a
+  plain integer or is defined more than once; the base ref cannot be
+  resolved (fetch it, or pass one).
+
+A `jukebox-p0-tv` PR that predates the single source is still caught: as
+soon as it merges or rebases onto the base it carries the base's number
+and fails with the message above — and in CI the merge commit does that
+for it (see below).
 
 Run it by hand and run its tests (real temporary git repos under the
 git-ignored `tmp/`):

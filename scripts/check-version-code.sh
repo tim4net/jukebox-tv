@@ -58,10 +58,11 @@ BASE_CODE="${BASE_LINE#*=}"
 plain_integer "$BASE_CODE" \
   || fail "$PROPERTY_KEY on $BASE_NAME is not a plain integer: '$BASE_LINE' (expected $PROPERTY_KEY=<integer> once in $PROPERTY_FILE)."
 
-SET="set $PROPERTY_KEY=$((BASE_CODE + 1)) in $PROPERTY_FILE."
-
 HEAD_LINE="$(key_line HEAD)"
-[ -n "$HEAD_LINE" ] || fail "HEAD has no $PROPERTY_KEY in $PROPERTY_FILE. Rebase onto $BASE_NAME and $SET"
+if [ -z "$HEAD_LINE" ]; then
+  printf 'HEAD has no %s in %s (it predates the single source, or it targets a branch without it) — versionCode not checked.\n' "$PROPERTY_KEY" "$PROPERTY_FILE"
+  exit 0
+fi
 HEAD_CODE="${HEAD_LINE#*=}"
 plain_integer "$HEAD_CODE" \
   || fail "$PROPERTY_KEY on HEAD is not a plain integer: '$HEAD_LINE' (expected $PROPERTY_KEY=<integer> once in $PROPERTY_FILE)."
@@ -70,4 +71,4 @@ if [ "$HEAD_CODE" -gt "$BASE_CODE" ]; then
   printf "versionCode %s is above %s's %s.\n" "$HEAD_CODE" "$BASE_NAME" "$BASE_CODE"
   exit 0
 fi
-fail "versionCode $HEAD_CODE is not above $BASE_NAME's $BASE_CODE. Rebase and $SET"
+fail "versionCode $HEAD_CODE is not above $BASE_NAME's $BASE_CODE. Rebase and set $PROPERTY_KEY=$((BASE_CODE + 1)) in $PROPERTY_FILE."
