@@ -129,6 +129,10 @@ How it decides:
 - **Exit 1**: the number is not above the base tip; the value is not a
   plain integer or is defined more than once; the base ref cannot be
   resolved (fetch it, or pass one).
+- **Exit 1** as well when the branch and the base share no history (no
+  merge base, so nothing to diff against): the message says to pass the
+  base the branch actually targets. **Exit 2** (usage) for more than one
+  argument.
 
 A `jukebox-p0-tv` PR that predates the single source is still caught: as
 soon as it merges or rebases onto the base it carries the base's number

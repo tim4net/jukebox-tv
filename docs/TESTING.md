@@ -55,7 +55,7 @@ never affect upstream flavors. There is also an instrumented-ish `emulator-smoke
 No Gradle, no Android SDK. `test-risky-paths.mjs` and `test-pitest-check.mjs`
 cover the two merge-gate jobs (`.github/merge-gate.md`).
 
-`test-check-version-code.mjs` (18 tests) covers `scripts/check-version-code.sh`
+`test-check-version-code.mjs` (21 tests) covers `scripts/check-version-code.sh`
 on real temporary git repos under the git-ignored `tmp/`:
 
 - equal to or below the base tip with an app-code change fails with the exact
@@ -68,6 +68,9 @@ on real temporary git repos under the git-ignored `tmp/`:
   fail closed; a branch or base tip without the key is nothing to compare
   against (exit 0 and says so) — e.g. the weekly upstream-merge branch, which
   targets `master`
+- a malformed value on the base tip, a base that shares no history with the
+  branch (no merge base) and more than one argument (usage, exit 2) each fail
+  with their own message
 - a stale PR (no key) is let through only until it merges the base: the merge
   result carries the base's number and fails, which is what CI's merge commit
   does for every PR
