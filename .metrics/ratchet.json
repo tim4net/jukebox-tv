@@ -1,0 +1,12 @@
+{
+  "jscpd.version": "5.4.3",
+  "jscpd.minLines": 5,
+  "jscpd.minTokens": 40,
+  "jscpd.clones": 448,
+  "jscpd.duplicatedLines": 4914,
+  "jscpd.duplicatedTokens": 33304,
+  "suppressions.SuppressLint": 0,
+  "suppressions.SuppressWarnings": 10,
+  "suppressions.tools:ignore": 1,
+  "suppressions.lintBaseline": 0
+}
