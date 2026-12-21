@@ -10,6 +10,11 @@
 #   SKIP_MUTATION=1 git push
 #
 # The hook diffs HEAD against the merge-base with origin/jukebox-p0-tv.
+# Git describes the push on stdin ("<local ref> <local sha> <remote ref>
+# <remote sha>" per ref), and the hook refuses a push that carries any
+# commit other than HEAD, that starts from a dirty working tree, or whose
+# push lines it cannot read; a push that only deletes refs has nothing to
+# check. A manual run (terminal or empty stdin) checks HEAD.
 # It needs node, ./gradlew and the Android SDK in PATH — the same
 # environment the unit tests already need. If the mutation check cannot
 # run here (no gradle, offline), it blocks the push and says why; use the
@@ -24,6 +29,86 @@ cd "$(git rev-parse --show-toplevel)"
 if [ -n "$SKIP_MUTATION" ]; then
   echo "merge-gate pre-push: SKIP_MUTATION set, mutation check skipped."
   exit 0
+fi
+
+# PIT and pitest-targets.mjs read the working tree, not the pushed commit,
+# so the check below is only valid when HEAD is the pushed commit and the
+# tree is clean. Any other stdin line is refused, with the way out.
+refuse() {
+  # printf, not echo: a refused push line can hold anything, and some
+  # shells' echo reads backslashes in it.
+  printf 'merge-gate pre-push: %s\n' "$*" >&2
+  exit 1
+}
+
+refuse_not_head() {
+  refuse "$* — the mutation check only runs on HEAD. Check out the commit you are pushing and commit or stash first."
+}
+
+# The line `read` filled last is a push line as git writes it: four fields,
+# the local sha a full object name (40 hex digits, 64 in a sha256 repository).
+is_push_line() {
+  [ -n "$REMOTE_SHA" ] || return 1
+  [ -z "$EXTRA" ] || return 1
+  case "$LOCAL_SHA" in
+    *[!0-9a-f]*) return 1 ;;
+  esac
+  case "${#LOCAL_SHA}" in
+    40 | 64) ;;
+    *) return 1 ;;
+  esac
+}
+
+# That line for a message: its fields with single spaces between them.
+shown_line() {
+  printf '%s' "$LOCAL_REF"
+  for FIELD in "$LOCAL_SHA" "$REMOTE_REF" "$REMOTE_SHA" "$EXTRA"; do
+    [ -z "$FIELD" ] || printf ' %s' "$FIELD"
+  done
+}
+
+if [ ! -t 0 ]; then
+  STDIN_LINES=0
+  PUSHED_COMMITS=0
+  # Resolved once, and quietly: on an unborn HEAD `git rev-parse HEAD` would
+  # print a `fatal: ambiguous argument` line per pushed ref. Empty = no commit.
+  HEAD_SHA="$(git rev-parse -q --verify HEAD || true)"
+  # `|| [ -n "$LOCAL_REF" ]` keeps a last line that has no trailing newline.
+  while read -r LOCAL_REF LOCAL_SHA REMOTE_REF REMOTE_SHA EXTRA || [ -n "$LOCAL_REF" ]; do
+    [ -n "$LOCAL_REF" ] || continue   # a blank line: git does not write one
+    STDIN_LINES=$((STDIN_LINES + 1))
+    # Fail closed: a line the hook cannot read must not fall through to HEAD.
+    if ! is_push_line; then
+      refuse "cannot read the line git passed on stdin — expected '<local ref> <local sha> <remote ref> <remote sha>'" \
+        "with the local sha a full object name, got: '$(shown_line)'"
+    fi
+    case "$LOCAL_SHA" in
+      *[!0]*) ;;                 # a real commit: check it below
+      *) continue ;;             # ref deletion: nothing to check
+    esac
+    PUSHED_COMMITS=$((PUSHED_COMMITS + 1))
+    # 2>/dev/null: for a tree or a blob, `rev-parse` says so on stderr before
+    # the refusal below does.
+    COMMIT="$(git rev-parse -q --verify "${LOCAL_SHA}^{commit}" 2>/dev/null || true)"
+    if [ -z "$COMMIT" ]; then
+      refuse_not_head "cannot resolve the pushed commit $LOCAL_SHA ($LOCAL_REF) in this clone"
+    fi
+    if [ -z "$HEAD_SHA" ]; then
+      refuse_not_head "$LOCAL_REF is at $COMMIT but no commit is checked out here (unborn HEAD)"
+    fi
+    if [ "$COMMIT" != "$HEAD_SHA" ]; then
+      refuse_not_head "$LOCAL_REF is at $COMMIT but HEAD is $HEAD_SHA"
+    fi
+    # Untracked files always count: status.showUntrackedFiles=no must not
+    # hide them, PIT and pitest-targets.mjs read the working tree.
+    if [ -n "$(git status --porcelain --untracked-files=normal)" ]; then
+      refuse_not_head "the working tree is dirty"
+    fi
+  done
+  if [ "$STDIN_LINES" -gt 0 ] && [ "$PUSHED_COMMITS" -eq 0 ]; then
+    echo "merge-gate pre-push: the push only deletes refs — nothing to check."
+    exit 0
+  fi
 fi
 
 BASE="$(git merge-base HEAD origin/jukebox-p0-tv 2>/dev/null || true)"
