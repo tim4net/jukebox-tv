@@ -12,9 +12,9 @@
 # The hook diffs HEAD against the merge-base with origin/jukebox-p0-tv.
 # Git describes the push on stdin ("<local ref> <local sha> <remote ref>
 # <remote sha>" per ref), and the hook refuses a push that carries any
-# commit other than HEAD, or that starts from a dirty working tree; a push
-# that only deletes refs has nothing to check. A manual run (terminal or
-# empty stdin) checks HEAD.
+# commit other than HEAD, that starts from a dirty working tree, or whose
+# push lines it cannot read; a push that only deletes refs has nothing to
+# check. A manual run (terminal or empty stdin) checks HEAD.
 # It needs node, ./gradlew and the Android SDK in PATH — the same
 # environment the unit tests already need. If the mutation check cannot
 # run here (no gradle, offline), it blocks the push and says why; use the
@@ -34,9 +34,37 @@ fi
 # PIT and pitest-targets.mjs read the working tree, not the pushed commit,
 # so the check below is only valid when HEAD is the pushed commit and the
 # tree is clean. Any other stdin line is refused, with the way out.
-refuse_not_head() {
-  echo "merge-gate pre-push: $* — the mutation check only runs on HEAD. Check out the commit you are pushing and commit or stash first." >&2
+refuse() {
+  # printf, not echo: a refused push line can hold anything, and some
+  # shells' echo reads backslashes in it.
+  printf 'merge-gate pre-push: %s\n' "$*" >&2
   exit 1
+}
+
+refuse_not_head() {
+  refuse "$* — the mutation check only runs on HEAD. Check out the commit you are pushing and commit or stash first."
+}
+
+# The line `read` filled last is a push line as git writes it: four fields,
+# the local sha a full object name (40 hex digits, 64 in a sha256 repository).
+is_push_line() {
+  [ -n "$REMOTE_SHA" ] || return 1
+  [ -z "$EXTRA" ] || return 1
+  case "$LOCAL_SHA" in
+    *[!0-9a-f]*) return 1 ;;
+  esac
+  case "${#LOCAL_SHA}" in
+    40 | 64) ;;
+    *) return 1 ;;
+  esac
+}
+
+# That line for a message: its fields with single spaces between them.
+shown_line() {
+  printf '%s' "$LOCAL_REF"
+  for FIELD in "$LOCAL_SHA" "$REMOTE_REF" "$REMOTE_SHA" "$EXTRA"; do
+    [ -z "$FIELD" ] || printf ' %s' "$FIELD"
+  done
 }
 
 if [ ! -t 0 ]; then
@@ -45,11 +73,15 @@ if [ ! -t 0 ]; then
   # Resolved once, and quietly: on an unborn HEAD `git rev-parse HEAD` would
   # print a `fatal: ambiguous argument` line per pushed ref. Empty = no commit.
   HEAD_SHA="$(git rev-parse -q --verify HEAD || true)"
-  # `|| [ -n "$LOCAL_SHA" ]` keeps a last line that has no trailing newline.
-  # shellcheck disable=SC2034  # the remote side of the line is not needed
-  while read -r LOCAL_REF LOCAL_SHA REMOTE_REF REMOTE_SHA || [ -n "$LOCAL_SHA" ]; do
-    [ -n "$LOCAL_SHA" ] || continue
+  # `|| [ -n "$LOCAL_REF" ]` keeps a last line that has no trailing newline.
+  while read -r LOCAL_REF LOCAL_SHA REMOTE_REF REMOTE_SHA EXTRA || [ -n "$LOCAL_REF" ]; do
+    [ -n "$LOCAL_REF" ] || continue   # a blank line: git does not write one
     STDIN_LINES=$((STDIN_LINES + 1))
+    # Fail closed: a line the hook cannot read must not fall through to HEAD.
+    if ! is_push_line; then
+      refuse "cannot read the line git passed on stdin — expected '<local ref> <local sha> <remote ref> <remote sha>'" \
+        "with the local sha a full object name, got: '$(shown_line)'"
+    fi
     case "$LOCAL_SHA" in
       *[!0]*) ;;                 # a real commit: check it below
       *) continue ;;             # ref deletion: nothing to check

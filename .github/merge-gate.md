@@ -73,12 +73,14 @@ init script) with `MERGE_GATE_GRADLE_ARGS`:
 MERGE_GATE_GRADLE_ARGS="-I /path/to/local-repo.init.gradle --offline" git push
 ```
 
-The hook only ever checks `HEAD`, so it reads the push lines git passes on
+The hook checks `HEAD`, so it first reads the push lines git passes on
 its stdin (`<local ref> <local sha> <remote ref> <remote sha>`). A push
 that carries any other commit (`git push origin other-branch` while a
 different branch is checked out) or that starts from a dirty working tree
 is refused: check out the commit you are pushing, commit or stash, then
-push again. A push that only deletes refs has nothing to check.
+push again. A push that only deletes refs has nothing to check, and a
+push line the hook cannot read is refused too. `SKIP_MUTATION=1` skips
+this guard as well: the hook exits before it reads stdin.
 
 Run the pieces by hand:
 

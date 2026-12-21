@@ -341,11 +341,51 @@ test("a stdin line whose commit cannot be resolved is refused", (t) => {
   assertRefusedNotHead(dir, pushLine(UNRESOLVABLE_SHA));
 });
 
-test("a stdin line whose local sha is a tree or a blob is refused without git noise", (t) => {
-  const { dir } = makeRepoWithBranches(t);
-  for (const object of ["HEAD^{tree}", "HEAD:README.md"]) {
-    const r = assertRefusedNotHead(dir, pushLine(git(dir, "rev-parse", object)));
-    assert.doesNotMatch(r.stderr, /error:|fatal:/);
+test(
+  "a stdin line whose local sha is a tree or a blob is refused without git noise",
+  (t) => {
+    const { dir } = makeRepoWithBranches(t);
+    for (const object of ["HEAD^{tree}", "HEAD:README.md"]) {
+      const r = assertRefusedNotHead(dir, pushLine(git(dir, "rev-parse", object)));
+      assert.doesNotMatch(r.stderr, /error:|fatal:/);
+    }
+  },
+);
+
+test(
+  "a malformed stdin line is refused instead of falling through to HEAD",
+  (t) => {
+    // HEAD passes the check here: a skipped line would let the push through.
+    const { dir, head } = makeRepoWithBranches(t);
+    const malformed = [
+      ["no local sha", `refs/heads/main\n`],
+      ["no remote side", `refs/heads/main ${head}\n`],
+      [
+        "a local sha that is not hex",
+        `refs/heads/main ${"z".repeat(40)} refs/heads/main ${ZERO_SHA}\n`,
+      ],
+      [
+        "a local sha that is not a full object name",
+        `refs/heads/main ${head.slice(1)} refs/heads/main ${ZERO_SHA}\n`,
+      ],
+      ["a fifth field", `${pushLine(head).trimEnd()} extra\n`],
+      ["one word, and no trailing newline", "garbage"],
+    ];
+    for (const [what, line] of malformed) {
+      const r = runHook(dir, line);
+      assert.equal(r.status, 1, what);
+      assert.match(r.stderr, /cannot read the line git passed on stdin/, what);
+      assert.doesNotMatch(r.stdout, NO_JUKEBOX_CHANGE, what);
+    }
+  },
+);
+
+test("blank lines are skipped and a CRLF line reads as a push line", (t) => {
+  // Around a push line, or alone: HEAD is then checked, as with an empty stdin.
+  const { dir, head } = makeRepoWithBranches(t);
+  const headLine = pushLine(head).trimEnd();
+  for (const input of [`\n \n${headLine}\n`, "\n\n", `${headLine}\r\n`]) {
+    assertNothingToMutate(dir, input);
   }
 });
 
