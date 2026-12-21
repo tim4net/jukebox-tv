@@ -55,7 +55,9 @@ if [ ! -t 0 ]; then
       *) continue ;;             # ref deletion: nothing to check
     esac
     PUSHED_COMMITS=$((PUSHED_COMMITS + 1))
-    COMMIT="$(git rev-parse -q --verify "${LOCAL_SHA}^{commit}" || true)"
+    # 2>/dev/null: for a tree or a blob, `rev-parse` says so on stderr before
+    # the refusal below does.
+    COMMIT="$(git rev-parse -q --verify "${LOCAL_SHA}^{commit}" 2>/dev/null || true)"
     if [ -z "$COMMIT" ]; then
       refuse_not_head "cannot resolve the pushed commit $LOCAL_SHA ($LOCAL_REF) in this clone"
     fi

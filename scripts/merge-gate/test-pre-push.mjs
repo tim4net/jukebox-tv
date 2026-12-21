@@ -340,6 +340,14 @@ test("a stdin line whose commit cannot be resolved is refused", (t) => {
   assertRefusedNotHead(dir, pushLine(UNRESOLVABLE_SHA));
 });
 
+test("a stdin line whose local sha is a tree or a blob is refused without git noise", (t) => {
+  const { dir } = makeRepoWithBranches(t);
+  for (const object of ["HEAD^{tree}", "HEAD:README.md"]) {
+    const r = assertRefusedNotHead(dir, pushLine(git(dir, "rev-parse", object)));
+    assert.doesNotMatch(r.stderr, /error:|fatal:/);
+  }
+});
+
 test(
   "a real `git push origin <other-branch>` is rejected by the installed hook",
   (t) => {
