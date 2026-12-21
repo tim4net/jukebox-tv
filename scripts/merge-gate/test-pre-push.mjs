@@ -95,6 +95,15 @@ function deleteLine(localSha = ZERO_SHA) {
   return `refs/heads/gone ${localSha} refs/heads/gone ${UNRESOLVABLE_SHA}\n`;
 }
 
+/** The hook refuses `input` on stdin: exit 1, with the advice to check out first. */
+function assertRefusedNotHead(dir, input, what = "") {
+  const r = runHook(dir, input);
+  const shown = [what, r.stderr].filter(Boolean).join("\n");
+  assert.equal(r.status, 1, shown);
+  assert.match(r.stderr, CHECKOUT_FIRST, shown);
+  return r;
+}
+
 function commit(dir, files, message) {
   for (const [path, content] of Object.entries(files)) {
     mkdirSync(dirname(join(dir, path)), { recursive: true });
@@ -167,9 +176,7 @@ test(
     git(dir, "checkout", "-q", "main");
 
     // Pushing bad-branch from a clean `main` must not skip the check.
-    const r = runHook(dir, pushLine(bad, "refs/heads/bad-branch"));
-    assert.equal(r.status, 1, r.stderr);
-    assert.match(r.stderr, CHECKOUT_FIRST);
+    const r = assertRefusedNotHead(dir, pushLine(bad, "refs/heads/bad-branch"));
     assert.doesNotMatch(r.stdout, NO_JUKEBOX_CHANGE);
   },
 );
@@ -186,9 +193,7 @@ test(
     git(dir, "checkout", "-q", "main");
 
     // Still refused from `main`: the hook only ever checks HEAD.
-    const r = runHook(dir, pushLine(good, "refs/heads/good-branch"));
-    assert.equal(r.status, 1, r.stderr);
-    assert.match(r.stderr, CHECKOUT_FIRST);
+    assertRefusedNotHead(dir, pushLine(good, "refs/heads/good-branch"));
   },
 );
 
@@ -221,12 +226,10 @@ test(
     assert.equal(ok.status, 0, ok.stderr);
     assert.match(ok.stdout, NO_JUKEBOX_CHANGE);
 
-    const no = runHook(
+    assertRefusedNotHead(
       dir,
       pushLine(head) + del + pushLine(bad, "refs/heads/bad-branch"),
     );
-    assert.equal(no.status, 1, no.stderr);
-    assert.match(no.stderr, CHECKOUT_FIRST);
   },
 );
 
@@ -288,9 +291,7 @@ test("pushing HEAD with a dirty working tree is refused", (t) => {
   for (const [what, makeDirty] of dirt) {
     const { dir, head } = makeRepoWithBranches(t);
     makeDirty(dir);
-    const r = runHook(dir, pushLine(head));
-    assert.equal(r.status, 1, what);
-    assert.match(r.stderr, CHECKOUT_FIRST);
+    assertRefusedNotHead(dir, pushLine(head), what);
   }
 });
 
@@ -302,9 +303,7 @@ test(
     // Premise: the branch `unborn` has no commit.
     assert.throws(() => git(dir, "rev-parse", "--verify", "unborn"));
 
-    const r = runHook(dir, pushLine(bad, "refs/heads/bad-branch"));
-    assert.equal(r.status, 1, r.stderr);
-    assert.match(r.stderr, CHECKOUT_FIRST);
+    const r = assertRefusedNotHead(dir, pushLine(bad, "refs/heads/bad-branch"));
     assert.match(r.stderr, /unborn HEAD/);
     assert.doesNotMatch(r.stderr, /fatal:/);
   },
@@ -312,16 +311,12 @@ test(
 
 test("a last stdin line without a trailing newline is still checked", (t) => {
   const { dir, bad } = makeRepoWithBranches(t);
-  const r = runHook(dir, pushLine(bad, "refs/heads/bad-branch").trimEnd());
-  assert.equal(r.status, 1, r.stderr);
-  assert.match(r.stderr, CHECKOUT_FIRST);
+  assertRefusedNotHead(dir, pushLine(bad, "refs/heads/bad-branch").trimEnd());
 });
 
 test("a stdin line whose commit cannot be resolved is refused", (t) => {
   const { dir } = makeRepoWithBranches(t);
-  const r = runHook(dir, pushLine(UNRESOLVABLE_SHA));
-  assert.equal(r.status, 1, r.stderr);
-  assert.match(r.stderr, CHECKOUT_FIRST);
+  assertRefusedNotHead(dir, pushLine(UNRESOLVABLE_SHA));
 });
 
 test(
