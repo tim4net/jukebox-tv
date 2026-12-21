@@ -105,7 +105,15 @@ function deleteLine(localSha = ZERO_SHA) {
   return `refs/heads/gone ${localSha} refs/heads/gone ${UNRESOLVABLE_SHA}\n`;
 }
 
-/** The hook refuses `input` on stdin: exit 1, with the advice to check out first. */
+/** The hook accepts `input`: exit 0, nothing to mutate. */
+function assertNothingToMutate(dir, input) {
+  const r = runHook(dir, input);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, NO_JUKEBOX_CHANGE);
+  return r;
+}
+
+/** The hook refuses `input`: exit 1, with the advice to check out first. */
 function assertRefusedNotHead(dir, input, what = "") {
   const r = runHook(dir, input);
   const shown = [what, r.stderr].filter(Boolean).join("\n");
@@ -175,9 +183,7 @@ test(
 
     // Premises: HEAD passes; checked out, bad-branch fails the check (the
     // hook gets as far as ./gradlew, where the stand-in fails it).
-    const onHead = runHook(dir, pushLine(head));
-    assert.equal(onHead.status, 0, onHead.stderr);
-    assert.match(onHead.stdout, NO_JUKEBOX_CHANGE);
+    assertNothingToMutate(dir, pushLine(head));
     git(dir, "checkout", "-q", "bad-branch");
     const onBad = runHook(dir, pushLine(bad, "refs/heads/bad-branch"));
     assert.notEqual(onBad.status, 0);
@@ -197,8 +203,7 @@ test(
 
     // Premise: checked out, good-branch passes the check.
     git(dir, "checkout", "-q", "good-branch");
-    const onGood = runHook(dir, pushLine(good, "refs/heads/good-branch"));
-    assert.equal(onGood.status, 0, onGood.stderr);
+    assertNothingToMutate(dir, pushLine(good, "refs/heads/good-branch"));
     git(dir, "checkout", "-q", "main");
 
     // Still refused from `main`: the hook only ever checks HEAD.
@@ -237,9 +242,7 @@ test(
     const { dir, head, bad } = makeRepoWithBranches(t);
     const del = deleteLine();
 
-    const ok = runHook(dir, del + pushLine(head));
-    assert.equal(ok.status, 0, ok.stderr);
-    assert.match(ok.stdout, NO_JUKEBOX_CHANGE);
+    assertNothingToMutate(dir, del + pushLine(head));
 
     assertRefusedNotHead(
       dir,
@@ -253,9 +256,7 @@ test(
   (t) => {
     const { dir, head } = makeRepoWithBranches(t);
     for (const input of [pushLine(head), ""]) {
-      const r = runHook(dir, input);
-      assert.equal(r.status, 0, r.stderr);
-      assert.match(r.stdout, NO_JUKEBOX_CHANGE);
+      assertNothingToMutate(dir, input);
     }
   },
 );
