@@ -10,6 +10,11 @@
 #   SKIP_MUTATION=1 git push
 #
 # The hook diffs HEAD against the merge-base with origin/jukebox-p0-tv.
+# Git describes the push on stdin ("<local ref> <local sha> <remote ref>
+# <remote sha>" per ref), and the hook refuses a push that carries any
+# commit other than HEAD, or that starts from a dirty working tree; a push
+# that only deletes refs has nothing to check. A manual run (terminal or
+# empty stdin) checks HEAD.
 # It needs node, ./gradlew and the Android SDK in PATH — the same
 # environment the unit tests already need. If the mutation check cannot
 # run here (no gradle, offline), it blocks the push and says why; use the
@@ -24,6 +29,44 @@ cd "$(git rev-parse --show-toplevel)"
 if [ -n "$SKIP_MUTATION" ]; then
   echo "merge-gate pre-push: SKIP_MUTATION set, mutation check skipped."
   exit 0
+fi
+
+# PIT and pitest-targets.mjs read the working tree, not the pushed commit,
+# so the check below is only valid when HEAD is the pushed commit and the
+# tree is clean. Any other stdin line is refused, with the way out.
+refuse_not_head() {
+  echo "merge-gate pre-push: $* — the mutation check only runs on HEAD. Check out the commit you are pushing and commit or stash first." >&2
+  exit 1
+}
+
+if [ ! -t 0 ]; then
+  STDIN_LINES=0
+  PUSHED_COMMITS=0
+  # `|| [ -n "$LOCAL_SHA" ]` keeps a last line that has no trailing newline.
+  # shellcheck disable=SC2034  # the remote side of the line is not needed
+  while read -r LOCAL_REF LOCAL_SHA REMOTE_REF REMOTE_SHA || [ -n "$LOCAL_SHA" ]; do
+    [ -n "$LOCAL_SHA" ] || continue
+    STDIN_LINES=$((STDIN_LINES + 1))
+    case "$LOCAL_SHA" in
+      *[!0]*) ;;                 # a real commit: check it below
+      *) continue ;;             # ref deletion: nothing to check
+    esac
+    PUSHED_COMMITS=$((PUSHED_COMMITS + 1))
+    COMMIT="$(git rev-parse -q --verify "${LOCAL_SHA}^{commit}" || true)"
+    if [ -z "$COMMIT" ]; then
+      refuse_not_head "cannot resolve the pushed commit $LOCAL_SHA ($LOCAL_REF) in this clone"
+    fi
+    if [ "$COMMIT" != "$(git rev-parse HEAD)" ]; then
+      refuse_not_head "$LOCAL_REF is at $COMMIT but HEAD is $(git rev-parse HEAD)"
+    fi
+    if [ -n "$(git status --porcelain)" ]; then
+      refuse_not_head "the working tree is dirty"
+    fi
+  done
+  if [ "$STDIN_LINES" -gt 0 ] && [ "$PUSHED_COMMITS" -eq 0 ]; then
+    echo "merge-gate pre-push: the push only deletes refs — nothing to check."
+    exit 0
+  fi
 fi
 
 BASE="$(git merge-base HEAD origin/jukebox-p0-tv 2>/dev/null || true)"
