@@ -84,12 +84,15 @@ const HOOK_INPUTS = git(REPO, "ls-files", "--", "scripts", ".metrics")
 // An exit-0 stand-in for a script, by extension.
 const STAND_IN = { ".sh": "#!/bin/sh\nexit 0\n", ".mjs": "process.exit(0);\n" };
 
-/** The real hook, cwd inside the scratch repo, `input` on its stdin. */
-function runHook(dir, input = "") {
+/**
+ * The real hook, cwd inside the scratch repo, `input` on its stdin and
+ * `env` added to the child's environment.
+ */
+function runHook(dir, input = "", env = {}) {
   const r = spawnSync(HOOK, [], {
     cwd: dir,
     input,
-    env: CHILD_ENV,
+    env: { ...CHILD_ENV, ...env },
     encoding: "utf8",
   });
   return { status: r.status, stdout: r.stdout, stderr: r.stderr };
@@ -120,6 +123,24 @@ function assertRefusedNotHead(dir, input, what = "") {
   assert.equal(r.status, 1, shown);
   assert.match(r.stderr, CHECKOUT_FIRST, shown);
   return r;
+}
+
+/**
+ * A bare `origin` for the scratch repo, with this repo's hooks installed:
+ * `push(refspec)` is then a real `git push`, stdin lines and all.
+ */
+function bareOrigin(dir) {
+  const origin = join(dir, "..", "origin.git");
+  git(dir, "init", "-q", "--bare", origin);
+  git(dir, "remote", "add", "origin", origin);
+  git(dir, "config", "core.hooksPath", dirname(HOOK));
+  const push = (refspec) =>
+    spawnSync("git", ["push", "origin", refspec], {
+      cwd: dir,
+      env: CHILD_ENV,
+      encoding: "utf8",
+    });
+  return { origin, push };
 }
 
 function commit(dir, files, message) {
@@ -393,16 +414,7 @@ test(
   "a real `git push origin <other-branch>` is rejected by the installed hook",
   (t) => {
     const { dir, head } = makeRepoWithBranches(t);
-    const origin = join(dir, "..", "origin.git");
-    git(dir, "init", "-q", "--bare", origin);
-    git(dir, "remote", "add", "origin", origin);
-    git(dir, "config", "core.hooksPath", dirname(HOOK));
-    const push = (refspec) =>
-      spawnSync("git", ["push", "origin", refspec], {
-        cwd: dir,
-        env: CHILD_ENV,
-        encoding: "utf8",
-      });
+    const { origin, push } = bareOrigin(dir);
 
     const rejected = push("bad-branch");
     assert.equal(rejected.status, 1, rejected.stderr);
@@ -417,5 +429,43 @@ test(
       git(origin, "for-each-ref", "--format=%(refname)", "refs/heads"),
       "refs/heads/main",
     );
+  },
+);
+
+test(
+  "a real push of an annotated tag is peeled: at HEAD it passes, at another commit it is refused",
+  (t) => {
+    // Git names the tag object on stdin, not the commit it points at.
+    const { dir, bad } = makeRepoWithBranches(t);
+    git(dir, "tag", "-a", "-m", "at main", "v-main", "main");
+    git(dir, "tag", "-a", "-m", "at bad-branch", "v-bad", bad);
+    const { origin, push } = bareOrigin(dir);
+
+    const rejected = push("v-bad");
+    assert.equal(rejected.status, 1, rejected.stderr);
+    assert.match(rejected.stdout + rejected.stderr, CHECKOUT_FIRST);
+
+    // Control: the tag at HEAD goes through, tag object and all.
+    const accepted = push("v-main");
+    assert.equal(accepted.status, 0, accepted.stderr);
+    assert.equal(
+      git(origin, "rev-parse", "refs/tags/v-main"),
+      git(dir, "rev-parse", "v-main"),
+    );
+  },
+);
+
+test(
+  "SKIP_MUTATION=1 with a stdin line for another branch exits 0 before the guard",
+  (t) => {
+    // Pinned as it is: the escape hatch exits before the hook reads stdin, so
+    // it skips this guard too (said in .github/merge-gate.md).
+    const { dir, bad } = makeRepoWithBranches(t);
+    const r = runHook(dir, pushLine(bad, "refs/heads/bad-branch"), {
+      SKIP_MUTATION: "1",
+    });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /SKIP_MUTATION set/);
+    assert.doesNotMatch(r.stderr, CHECKOUT_FIRST);
   },
 );
