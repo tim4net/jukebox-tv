@@ -3,30 +3,29 @@
 // Run: node --test scripts/merge-gate/test-pre-push.mjs
 //
 // Each test builds a fresh scratch git repo (mkdtemp) with its own
-// origin/jukebox-p0-tv ref and a committed copy of the merge-gate scripts
-// the hook needs, then runs the REAL hook — this repo's .githooks/pre-push,
-// resolved from import.meta.url — with cwd inside the scratch repo and the
-// "<local ref> <local sha> <remote ref> <remote sha>" lines git would pass
-// on stdin. No Gradle, no Android SDK, no shared state between tests.
+// origin/jukebox-p0-tv ref and a committed copy of what the hook reads from
+// the repo it runs in (HOOK_INPUTS), then runs the REAL hook — this repo's
+// .githooks/pre-push, resolved from import.meta.url — with cwd inside the
+// scratch repo and the "<local ref> <local sha> <remote ref> <remote sha>"
+// lines git would pass on stdin. No Gradle, no Android SDK, no shared state
+// between tests.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
-  copyFileSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, join } from "node:path";
+import { delimiter, dirname, extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const MERGE_GATE = dirname(fileURLToPath(import.meta.url));
-const HOOK = fileURLToPath(
-  new URL("../../.githooks/pre-push", import.meta.url),
-);
+const REPO = fileURLToPath(new URL("../../", import.meta.url));
+const HOOK = join(REPO, ".githooks", "pre-push");
 
 const ZERO_SHA = "0".repeat(40);
 const UNRESOLVABLE_SHA = "1234567890123456789012345678901234567890";
@@ -43,7 +42,6 @@ const UNCOVERED_CLASS = {
   "common/src/stjukebox/java/net/tfour/jukebox/Uncovered.java":
     "package net.tfour.jukebox;\n\npublic class Uncovered {\n}\n",
 };
-const HOOK_SCRIPTS = ["pitest-targets.mjs", "lib.mjs"];
 
 // git and the hook run without the caller's GIT_* variables, SKIP_MUTATION
 // or global/system git config, so the result does not depend on the
@@ -73,6 +71,18 @@ function git(cwd, ...args) {
   }
   return r.stdout.trim();
 }
+
+// What the hook reads from the repo it runs in, besides git: the tracked
+// `scripts/` tree — the mutation check's own scripts, and whatever the hook
+// runs before the stdin guard — and the ratchet baseline, where there is
+// one. Taken from the repo that owns the hook, so a scratch repo carries
+// what the hook of the moment needs.
+const HOOK_INPUTS = git(REPO, "ls-files", "--", "scripts", ".metrics")
+  .split("\n")
+  .filter(Boolean);
+
+// An exit-0 stand-in for a script, by extension.
+const STAND_IN = { ".sh": "#!/bin/sh\nexit 0\n", ".mjs": "process.exit(0);\n" };
 
 /** The real hook, cwd inside the scratch repo, `input` on its stdin. */
 function runHook(dir, input = "") {
@@ -114,11 +124,11 @@ function commit(dir, files, message) {
 }
 
 /**
- * Fresh scratch repo on a `base` branch holding BASE_FILES and the
- * merge-gate scripts the hook needs. With `withBase` (the default) that
- * commit is also published as origin/jukebox-p0-tv.
+ * Fresh scratch repo on a `base` branch holding BASE_FILES and HOOK_INPUTS,
+ * committed; that commit is also published as origin/jukebox-p0-tv. With
+ * `standInScripts` every script of HOOK_INPUTS is an exit-0 stand-in.
  */
-function makeRepo(t, { withBase = true } = {}) {
+function makeRepo(t, { standInScripts = false } = {}) {
   const parent = mkdtempSync(join(tmpdir(), "pre-push-test-"));
   t.after(() => rmSync(parent, { recursive: true, force: true }));
   const dir = join(parent, "repo");
@@ -126,15 +136,14 @@ function makeRepo(t, { withBase = true } = {}) {
   git(dir, "init", "-q");
   git(dir, "checkout", "-q", "-b", "base");
   commit(dir, BASE_FILES, "base");
-  mkdirSync(join(dir, "scripts/merge-gate"), { recursive: true });
-  for (const name of HOOK_SCRIPTS) {
-    copyFileSync(join(MERGE_GATE, name), join(dir, "scripts/merge-gate", name));
+  const inputs = {};
+  for (const path of HOOK_INPUTS) {
+    inputs[path] =
+      (standInScripts && STAND_IN[extname(path)]) ||
+      readFileSync(join(REPO, path), "utf8");
   }
-  git(dir, "add", "-A");
-  git(dir, "commit", "-q", "-m", "merge-gate scripts the hook runs");
-  if (withBase) {
-    git(dir, "update-ref", "refs/remotes/origin/jukebox-p0-tv", "HEAD");
-  }
+  commit(dir, inputs, "what the hook reads from this repo");
+  git(dir, "update-ref", "refs/remotes/origin/jukebox-p0-tv", "HEAD");
   return dir;
 }
 
@@ -145,8 +154,8 @@ function makeRepo(t, { withBase = true } = {}) {
  * the check on its own; `good-branch` (off main) only changes docs, so it
  * would pass on its own.
  */
-function makeRepoWithBranches(t) {
-  const dir = makeRepo(t);
+function makeRepoWithBranches(t, options) {
+  const dir = makeRepo(t, options);
   git(dir, "checkout", "-q", "-b", "main");
   commit(dir, { "README.md": "scratch repo\n\ndocs change on main\n" }, "docs");
   const head = git(dir, "rev-parse", "HEAD");
@@ -200,13 +209,19 @@ test(
 test(
   "a delete-only push line exits 0, even when HEAD would fail and the tree is dirty",
   (t) => {
-    const dir = makeRepo(t, { withBase: false });
-    const head = git(dir, "rev-parse", "HEAD");
-    writeFileSync(join(dir, "README.md"), "edited, uncommitted\n");
+    const { dir, bad } = makeRepoWithBranches(t);
+    git(dir, "checkout", "-q", "bad-branch");
 
-    // Premise: without origin/jukebox-p0-tv this HEAD fails closed.
-    const onHead = runHook(dir, pushLine(head));
-    assert.equal(onHead.status, 1);
+    // Premise: checked out and clean, this HEAD fails the mutation check (the
+    // hook gets as far as ./gradlew, where the stand-in fails it).
+    const onHead = runHook(dir, pushLine(bad, "refs/heads/bad-branch"));
+    assert.equal(onHead.status, 1, onHead.stderr);
+    assert.match(onHead.stderr, /stub gradlew/);
+
+    // Dirt in a file nothing before the guard reads, so that the exit 0
+    // below is the guard's and not an earlier step's.
+    writeFileSync(join(dir, "README.md"), "edited, uncommitted\n");
+    assertRefusedNotHead(dir, pushLine(bad, "refs/heads/bad-branch"));
 
     for (const zero of [ZERO_SHA, "0".repeat(64)]) {
       const r = runHook(dir, deleteLine(zero));
@@ -248,12 +263,14 @@ test(
 test(
   "a HEAD that fails the check still exits non-zero, with a stdin line or an empty stdin",
   (t) => {
-    const dir = makeRepo(t, { withBase: false });
-    const head = git(dir, "rev-parse", "HEAD");
-    for (const input of [pushLine(head), ""]) {
+    const { dir, bad } = makeRepoWithBranches(t);
+    git(dir, "checkout", "-q", "bad-branch");
+    for (const input of [pushLine(bad, "refs/heads/bad-branch"), ""]) {
       const r = runHook(dir, input);
       assert.equal(r.status, 1, r.stderr);
-      assert.match(r.stderr, /no merge-base/);
+      // It is the mutation check that fails, not the stdin guard.
+      assert.match(r.stderr, /stub gradlew/);
+      assert.doesNotMatch(r.stderr, CHECKOUT_FIRST);
     }
   },
 );
@@ -298,7 +315,11 @@ test("pushing HEAD with a dirty working tree is refused", (t) => {
 test(
   "on an unborn HEAD a pushed ref is refused without `git rev-parse` noise",
   (t) => {
-    const { dir, bad } = makeRepoWithBranches(t);
+    // The steps the hook runs before the guard refuse an unborn HEAD first,
+    // each in its own words (one finds no merge-base with HEAD, another the
+    // files an orphan checkout leaves staged). Stand-ins for them make the
+    // refusal below the stdin guard's, on every tree.
+    const { dir, bad } = makeRepoWithBranches(t, { standInScripts: true });
     git(dir, "checkout", "-q", "--orphan", "unborn");
     // Premise: the branch `unborn` has no commit.
     assert.throws(() => git(dir, "rev-parse", "--verify", "unborn"));
