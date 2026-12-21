@@ -42,6 +42,9 @@ refuse_not_head() {
 if [ ! -t 0 ]; then
   STDIN_LINES=0
   PUSHED_COMMITS=0
+  # Resolved once, and quietly: on an unborn HEAD `git rev-parse HEAD` would
+  # print a `fatal: ambiguous argument` line per pushed ref. Empty = no commit.
+  HEAD_SHA="$(git rev-parse -q --verify HEAD || true)"
   # `|| [ -n "$LOCAL_SHA" ]` keeps a last line that has no trailing newline.
   # shellcheck disable=SC2034  # the remote side of the line is not needed
   while read -r LOCAL_REF LOCAL_SHA REMOTE_REF REMOTE_SHA || [ -n "$LOCAL_SHA" ]; do
@@ -56,10 +59,15 @@ if [ ! -t 0 ]; then
     if [ -z "$COMMIT" ]; then
       refuse_not_head "cannot resolve the pushed commit $LOCAL_SHA ($LOCAL_REF) in this clone"
     fi
-    if [ "$COMMIT" != "$(git rev-parse HEAD)" ]; then
-      refuse_not_head "$LOCAL_REF is at $COMMIT but HEAD is $(git rev-parse HEAD)"
+    if [ -z "$HEAD_SHA" ]; then
+      refuse_not_head "$LOCAL_REF is at $COMMIT but no commit is checked out here (unborn HEAD)"
     fi
-    if [ -n "$(git status --porcelain)" ]; then
+    if [ "$COMMIT" != "$HEAD_SHA" ]; then
+      refuse_not_head "$LOCAL_REF is at $COMMIT but HEAD is $HEAD_SHA"
+    fi
+    # Untracked files always count: status.showUntrackedFiles=no must not
+    # hide them, PIT and pitest-targets.mjs read the working tree.
+    if [ -n "$(git status --porcelain --untracked-files=normal)" ]; then
       refuse_not_head "the working tree is dirty"
     fi
   done

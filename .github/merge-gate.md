@@ -66,19 +66,19 @@ label still runs the real check. The hook fails closed when it cannot
 find the merge-base (fresh clone that hasn't fetched the base): fetch it
 or use the `SKIP_MUTATION=1` escape hatch.
 
-The hook only ever checks `HEAD`, so it reads the push lines git passes on
-its stdin (`<local ref> <local sha> <remote ref> <remote sha>`). A push
-that carries any other commit (`git push origin other-branch` while a
-different branch is checked out) or that starts from a dirty working tree
-is refused: check out the commit you are pushing, commit or stash, then
-push again. A push that only deletes refs has nothing to check.
-
 In an offline sandbox, pass extra Gradle arguments (e.g. a local-repo
 init script) with `MERGE_GATE_GRADLE_ARGS`:
 
 ```
 MERGE_GATE_GRADLE_ARGS="-I /path/to/local-repo.init.gradle --offline" git push
 ```
+
+The hook only ever checks `HEAD`, so it reads the push lines git passes on
+its stdin (`<local ref> <local sha> <remote ref> <remote sha>`). A push
+that carries any other commit (`git push origin other-branch` while a
+different branch is checked out) or that starts from a dirty working tree
+is refused: check out the commit you are pushing, commit or stash, then
+push again. A push that only deletes refs has nothing to check.
 
 Run the pieces by hand:
 
