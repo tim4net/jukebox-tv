@@ -256,18 +256,59 @@ test(
 );
 
 test("pushing HEAD with a dirty working tree is refused", (t) => {
-  const { dir, head } = makeRepoWithBranches(t);
+  // Each case gets its own scratch repo, so the dirt of an earlier case
+  // cannot stand in for the one under test (an edited README.md would
+  // hide a hook that ignores untracked files).
   const dirt = [
-    ["an edited file", () => writeFileSync(join(dir, "README.md"), "edited\n")],
-    ["an untracked file", () => writeFileSync(join(dir, "untracked.txt"), "x\n")],
+    [
+      "an edited file",
+      (dir) => writeFileSync(join(dir, "README.md"), "edited\n"),
+    ],
+    [
+      "an untracked file, and nothing else",
+      (dir) => {
+        writeFileSync(join(dir, "untracked.txt"), "x\n");
+        // Premise: no tracked file is modified; the file is the only dirt.
+        assert.equal(
+          git(dir, "status", "--porcelain", "--untracked-files=no"),
+          "",
+        );
+      },
+    ],
+    [
+      "an untracked file that status.showUntrackedFiles=no hides from `git status`",
+      (dir) => {
+        git(dir, "config", "status.showUntrackedFiles", "no");
+        writeFileSync(join(dir, "untracked.txt"), "x\n");
+        // Premise: a plain `git status --porcelain` sees a clean tree here.
+        assert.equal(git(dir, "status", "--porcelain"), "");
+      },
+    ],
   ];
   for (const [what, makeDirty] of dirt) {
-    makeDirty();
+    const { dir, head } = makeRepoWithBranches(t);
+    makeDirty(dir);
     const r = runHook(dir, pushLine(head));
     assert.equal(r.status, 1, what);
     assert.match(r.stderr, CHECKOUT_FIRST);
   }
 });
+
+test(
+  "on an unborn HEAD a pushed ref is refused without `git rev-parse` noise",
+  (t) => {
+    const { dir, bad } = makeRepoWithBranches(t);
+    git(dir, "checkout", "-q", "--orphan", "unborn");
+    // Premise: the branch `unborn` has no commit.
+    assert.throws(() => git(dir, "rev-parse", "--verify", "unborn"));
+
+    const r = runHook(dir, pushLine(bad, "refs/heads/bad-branch"));
+    assert.equal(r.status, 1, r.stderr);
+    assert.match(r.stderr, CHECKOUT_FIRST);
+    assert.match(r.stderr, /unborn HEAD/);
+    assert.doesNotMatch(r.stderr, /fatal:/);
+  },
+);
 
 test("a last stdin line without a trailing newline is still checked", (t) => {
   const { dir, bad } = makeRepoWithBranches(t);
