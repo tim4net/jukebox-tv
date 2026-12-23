@@ -858,9 +858,6 @@ public class JukeboxRoomClient {
      * or an unknown {@code startedAt} on either side all return false.
      */
     private boolean isLaggingStateLocked(JukeboxProtocol.Message message) {
-        if (mCurrentSongStartedAtMs <= 0L) {
-            return false;
-        }
         Long startedAtMs = message.getNowPlayingStartedAtMs();
         if (startedAtMs == null || startedAtMs <= 0L || startedAtMs >= mCurrentSongStartedAtMs) {
             return false;
