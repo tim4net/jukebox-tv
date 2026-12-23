@@ -392,7 +392,7 @@ public class JukeboxStoppedPlayerRecoveryTest {
         assertEquals("V2 keeps playing", V2, presenter.getVideo().videoId);
         assertTrue("V2 is still audible", playing[0]);
         assertTrue("the lagging snapshot must be logged as ignored",
-                logged("JukeboxPopup", "lagging snapshot"));
+                logged("JukeboxRoom", "lagging snapshot"));
         assertEquals("nothing is reported ended", 0, t.count("ended"));
 
         // The room's genuine next snapshot (s2 again) re-adopts the playing

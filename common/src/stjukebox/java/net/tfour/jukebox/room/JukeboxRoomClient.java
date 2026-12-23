@@ -180,6 +180,8 @@ public class JukeboxRoomClient {
     private String mCode;
     private String mLastStatus;
     private String mCurrentSongId;
+    /** Server startedAt (epoch ms) of {@link #mCurrentSongId}; 0 when unknown. */
+    private long mCurrentSongStartedAtMs;
     /** True while the current song id came from a "state" snapshot, not a "play". */
     private volatile boolean mSongFromState;
     /**
@@ -489,25 +491,6 @@ public class JukeboxRoomClient {
     }
 
     /**
-     * Server epoch ms at which the room's current song started (the latest
-     * snapshot's {@code startedAt} for that song), or {@code -1} when unknown
-     * (no snapshot names the current song, or it carried no startedAt).
-     * Songs only move forward, so this orders room songs: a snapshot naming
-     * a song with an older startedAt than the song already playing is a
-     * lagging snapshot, never a skip. The protocol carries no sequence
-     * number; startedAt is its ordering field. Lock-free, same record as
-     * {@link #roomPositionMs}.
-     */
-    public long getCurrentSongStartedAtMs() {
-        RoomPosition snap = mPosition;
-        String current = mCurrentVideoId;
-        if (current == null || !current.equals(snap.videoId) || snap.startedAtMs <= 0L) {
-            return -1L;
-        }
-        return snap.startedAtMs;
-    }
-
-    /**
      * Estimated room playback position of {@code videoId} — the song the latest
      * "state" snapshot names. A playing room is {@code serverNow - startedAt},
      * and that server clock advances by {@link SystemClock#elapsedRealtime()}
@@ -730,6 +713,14 @@ public class JukeboxRoomClient {
             handlePlayLocked(message);
         } else if (JukeboxProtocol.TYPE_STATE.equals(type)) {
             logStateMessage(text, message);
+            if (isLaggingStateLocked(message)) {
+                JukeboxLog.i(LOG_TAG, "lagging snapshot ignored: song=" + message.getNowPlayingSongId()
+                        + " vid=" + message.getNowPlayingVideoId()
+                        + " startedAt=" + message.getNowPlayingStartedAtMs()
+                        + " < current song=" + mCurrentSongId
+                        + " startedAt=" + mCurrentSongStartedAtMs);
+                return;
+            }
             captureRoomPositionLocked(message);
             if (message.isNowPlayingNull()) {
                 clearSongLocked();
@@ -842,7 +833,8 @@ public class JukeboxRoomClient {
             }
             // Otherwise the server already advanced on its own; drop the pending end.
         }
-        if (songId.equals(mCurrentSongId)) {
+        boolean sameSong = songId.equals(mCurrentSongId);
+        if (sameSong) {
             if (!mSongFromState) {
                 return; // deduplicate: never re-open the song that is already current
             }
@@ -852,7 +844,37 @@ public class JukeboxRoomClient {
         mSongFromState = false; // an accepted "play" always makes the song play-sourced
         mCurrentSongId = songId;
         mCurrentVideoId = message.getVideoId();
+        if (!sameSong) {
+            mCurrentSongStartedAtMs = 0L;
+        }
         mListener.onPlay(songId, message.getVideoId(), message.getTitle());
+    }
+
+    /**
+     * True when a "state" snapshot names a different song whose {@code startedAt}
+     * is older than the song this client already holds. The protocol carries no
+     * sequence number; {@code startedAt} is its ordering field, and songs only
+     * move forward. Same song, a newer song, idle room ({@code nowPlaying: null}),
+     * or an unknown {@code startedAt} on either side all return false.
+     */
+    private boolean isLaggingStateLocked(JukeboxProtocol.Message message) {
+        if (mCurrentSongStartedAtMs <= 0L) {
+            return false;
+        }
+        Long startedAtMs = message.getNowPlayingStartedAtMs();
+        if (startedAtMs == null || startedAtMs <= 0L || startedAtMs >= mCurrentSongStartedAtMs) {
+            return false;
+        }
+        return !mCurrentSongId.equals(message.getNowPlayingSongId());
+    }
+
+    private void recordCurrentSongStartedAtLocked(boolean sameSong, Long startedAtMs) {
+        if (!sameSong) {
+            mCurrentSongStartedAtMs = 0L;
+        }
+        if (startedAtMs != null && startedAtMs > 0L) {
+            mCurrentSongStartedAtMs = startedAtMs;
+        }
     }
 
     /**
@@ -866,11 +888,14 @@ public class JukeboxRoomClient {
      * reported) is never adopted, so it can never be replayed.
      */
     private void adoptStateSongLocked(JukeboxProtocol.Message message) {
+        String songId = message.getNowPlayingSongId();
         if (mCurrentSongId != null && !mSongFromState
                 && !mEndedSentSongIds.contains(mCurrentSongId)) {
+            if (mCurrentSongId.equals(songId)) {
+                recordCurrentSongStartedAtLocked(true, message.getNowPlayingStartedAtMs());
+            }
             return; // "play" is authoritative while a play-sourced song hasn't ended
         }
-        String songId = message.getNowPlayingSongId();
         if (songId == null || songId.trim().isEmpty()) {
             return; // without a songId there is nothing to adopt
         }
@@ -881,9 +906,11 @@ public class JukeboxRoomClient {
         if (!JukeboxProtocol.isValidVideoId(videoId)) {
             return; // without the room's exact videoId there is nothing to adopt
         }
+        boolean sameSong = songId.equals(mCurrentSongId);
         mCurrentVideoId = videoId;
         mCurrentSongId = songId;
         mSongFromState = true;
+        recordCurrentSongStartedAtLocked(sameSong, message.getNowPlayingStartedAtMs());
     }
 
     private void handleClosedLocked() {
@@ -914,6 +941,7 @@ public class JukeboxRoomClient {
     private void clearSongLocked() {
         mCurrentSongId = null;
         mCurrentVideoId = null;
+        mCurrentSongStartedAtMs = 0L;
         mSongFromState = false;
         // The song (and with it any recorded room position) is gone: a later
         // snapshot re-records it. Covers stop()/closed/song-clear paths.
