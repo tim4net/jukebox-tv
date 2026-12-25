@@ -67,13 +67,20 @@ import java.util.List;
  * 10 s) is reopened too; an advancing playhead is left alone;</li>
  * <li>the host's pause is never fought;</li>
  * <li>watchdog reopens are bounded: two per room song, then a single
- * "budget exhausted" line and silence.</li>
+ * "budget exhausted" line and silence;</li>
+ * <li>a lagging snapshot (a late "state" naming the previous song, skipped
+ * past and never ended, so the ended-song guard does not cover it) never
+ * moves the room back, whether it arrives after the new song loaded, while
+ * its load is in flight, or as that load settles; a snapshot for a newer
+ * song, and a "play", still switch at once.</li>
  * </ul>
  */
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 28)
 public class JukeboxStoppedPlayerRecoveryTest {
     static final String V1 = "dQw4w9WgXcQ", V2 = "9bZkp7q19f0";
+    /** The newer songs of the lagging-snapshot scenarios: a third one (snapshot), a fourth one ("play"). */
+    static final String V3 = "aqz-KE-bpKQ", V4 = "jNQXAC9IVRw";
     /** Where V1 plays when the tests start. */
     static final long V1_POS_MS = 42_000L;
     /** Nina's frozen playhead / the end of a 4:27 video. */
@@ -114,6 +121,14 @@ public class JukeboxStoppedPlayerRecoveryTest {
     final boolean[] advanceWithClock = {false};
     final long[] clockBase = {0L};
     final List<HandlerThread> threads = new ArrayList<>();
+    /**
+     * Server clock of the lagging-snapshot scenarios: s1 started three
+     * minutes ago, s2 (the skip) thirty seconds ago. A snapshot generated
+     * while s1 was current carries s1's startedAt, which orders before s2's.
+     */
+    final long serverNowMs = System.currentTimeMillis();
+    final long s1StartedAtMs = serverNowMs - 180_000L;
+    final long s2StartedAtMs = serverNowMs - 30_000L;
 
     @Before
     public void setUp() throws Exception {
@@ -319,12 +334,7 @@ public class JukeboxStoppedPlayerRecoveryTest {
         ActivityController<Activity> join = joinScreenOnTop();
         Shadows.shadowOf(Looper.getMainLooper()).idle();
 
-        t.msg("{\"t\":\"state\",\"room\":\"room1\",\"nowPlaying\":null,\"queue\":[],\"listeners\":1}");
-        t.msg(JukeboxRoomClientTest.state("s1", V1));
-        Shadows.shadowOf(Looper.getMainLooper()).idle();
-        assertEquals(V1, room.getCurrentVideoId());
-        assertTrue(room.isSongFromState());
-        assertTrue("re-sourcing the playing song opens nothing", opened.isEmpty());
+        reSourceS1FromSnapshot(JukeboxRoomClientTest.state("s1", V1));
         assertTrue("V1 is still the audible song", playing[0]);
 
         t.msg(JukeboxRoomClientTest.state("s2", V2));
@@ -372,6 +382,134 @@ public class JukeboxStoppedPlayerRecoveryTest {
                 logged("JukeboxPopup", "waiting for its own play"));
 
         join.pause().stop().destroy();
+    }
+
+    /**
+     * Dropping the audible deferral so skips switch at once removed the only
+     * mid-play brake on a stale snapshot. A late "state" naming the PREVIOUS
+     * song — skipped past, never ended, so the client's ended-song guard does
+     * not cover it — must be rejected at the client boundary instead of being
+     * adopted or recording its position, so it can never reopen over the song
+     * already playing. The protocol carries no sequence number; the snapshot's
+     * startedAt is older than the current song's. A snapshot for a NEWER song,
+     * and an authoritative "play", still switch at once.
+     */
+    @Test
+    public void laggingSnapshotOfThePreviousSongDoesNotCutTheCurrentSong() throws Exception {
+        ActivityController<Activity> join = joinScreenOnTop();
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+
+        skipFromS1ToS2();
+        settlePlaying(V2);
+
+        // Lagging snapshot generated while s1 was current, delivered late.
+        deliverLaggingS1AndAssertRejected();
+        assertEquals("V2 keeps playing", V2, presenter.getVideo().videoId);
+        assertTrue("V2 is still audible", playing[0]);
+        assertEquals("nothing is reported ended", 0, t.count("ended"));
+
+        // The room's genuine next snapshot (s2 again) keeps s2 and opens nothing.
+        t.msg(JukeboxRoomClientTest.stateAt("s2", V2, s2StartedAtMs, serverNowMs + 10_000L));
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+        assertEquals(V2, room.getCurrentVideoId());
+        assertEquals("the playing song's own snapshot opens nothing", Arrays.asList(V2), opened);
+
+        // 30 s of playback with the watchdog running: nothing reopens.
+        runFor(30_000L);
+        assertEquals("the current song plays on undisturbed", Arrays.asList(V2), opened);
+        assertEquals("nothing is reported ended", 0, t.count("ended"));
+
+        // A snapshot for a NEWER song, and an authoritative "play", still switch at once.
+        assertNewerSnapshotAndPlayStillSwitch();
+
+        join.pause().stop().destroy();
+    }
+
+    /**
+     * Lagging snapshot arriving in the realistic loading window right after a
+     * skip — AFTER the skip opened V2, BEFORE {@code onVideoLoaded(V2)} settles.
+     * The client already holds s2 with a newer startedAt, so the late s1
+     * snapshot must be rejected instead of opening V1 over V2's in-flight load.
+     */
+    @Test
+    public void laggingSnapshotWhileSkipLoadIsInFlightDoesNotCutTheCurrentSong() throws Exception {
+        ActivityController<Activity> join = joinScreenOnTop();
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+
+        skipFromS1ToS2();
+
+        // Lagging s1 arrives BEFORE onVideoLoaded(V2).
+        deliverLaggingS1AndAssertRejected();
+
+        // V2's load now settles and plays undisturbed through the watchdog.
+        settlePlaying(V2);
+        assertEquals("settling V2 must not reopen the stale song", Arrays.asList(V2), opened);
+        runFor(30_000L);
+        assertEquals("V2 plays on undisturbed after its load settles", Arrays.asList(V2), opened);
+        assertEquals("nothing is reported ended", 0, t.count("ended"));
+
+        assertNewerSnapshotAndPlayStillSwitch();
+
+        join.pause().stop().destroy();
+    }
+
+    /**
+     * Even if V2 has already been seen loaded, a controller-only guard leaves
+     * the client holding the adopted lagging s1: when {@code onVideoLoaded(V2)}
+     * fires afterwards, the mismatch branch sees {@code roomVideoId == V1} and
+     * reopens V1 over V2. Rejecting the lagging snapshot in the client keeps
+     * the room on V2 so {@code onVideoLoaded(V2)} matches and opens nothing.
+     */
+    @Test
+    public void onVideoLoadedAfterLaggingSnapshotDoesNotReopenStaleSong() throws Exception {
+        ActivityController<Activity> join = joinScreenOnTop();
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+
+        skipFromS1ToS2();
+        settlePlaying(V2);
+
+        // Deliver lagging s1, then fire onVideoLoaded(V2) before asserting room
+        // state so a controller-only guard reaches the mismatch branch and reopens V1.
+        t.msg(JukeboxRoomClientTest.stateAt("s1", V1, s1StartedAtMs, s1StartedAtMs + 10_000L));
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+        wired.onVideoLoaded(Video.from(V2));
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+
+        assertEquals("onVideoLoaded(V2) must not reopen the stale song", Arrays.asList(V2), opened);
+        assertEquals("the room must stay on s2, never reverting to s1", V2, room.getCurrentVideoId());
+        assertFalse("mismatch reopen must never fire for V2",
+                logged("JukeboxPopup", "non-room video loaded"));
+        assertTrue("V2 stays audible", playing[0]);
+        assertEquals("nothing is reported ended", 0, t.count("ended"));
+
+        join.pause().stop().destroy();
+    }
+
+    /**
+     * Bridge-TV window (different video): s1/V1 is playing (play-sourced), then an
+     * authoritative {@code play("s2", V2)} switches the room to s2 and resets the
+     * recorded startedAt to 0 until s2's own snapshot arrives. A lagging s1 snapshot
+     * arriving in that window is not rejected at the startedAt check (so its position
+     * record still lands under V1, leaving V2's position unknown), yet play stays
+     * authoritative so s1 is not adopted and V1 is never opened — including across
+     * a repeat {@code onVideoLoaded(V2)} and 30 s of watchdog — and s2's own snapshot
+     * afterwards restores V2's room position.
+     */
+    @Test
+    public void bridgeTvLaggingSnapshotBeforeNewSongSnapshotDoesNotCutDifferentVideo() throws Exception {
+        runBridgeTvLaggingS1Window(V2, Arrays.asList(V2));
+    }
+
+    /**
+     * Bridge-TV window (same video queued again as a new song): s1/V1 is playing,
+     * then {@code play("s2", V1)} advances to s2 and resets startedAt to 0. A lagging
+     * s1/V1 snapshot arriving before s2's own snapshot is not adopted (the room stays
+     * on s2, play-sourced, and nothing reopens), while its position record is captured
+     * under V1 until s2's own snapshot arrives and replaces it.
+     */
+    @Test
+    public void bridgeTvLaggingSnapshotBeforeNewSongSnapshotDoesNotAdoptSameVideo() throws Exception {
+        runBridgeTvLaggingS1Window(V1, java.util.Collections.emptyList());
     }
 
     // ---- (a) STOPPED with no error: the watchdog reopens ----
@@ -600,6 +738,130 @@ public class JukeboxStoppedPlayerRecoveryTest {
         durationMs[0] = V1_DURATION_MS;
         playing[0] = false;
         wired.onPlayEnd();
+    }
+
+    /** Re-sources the playing s1 from a "state" snapshot (non-bridge TV setup). */
+    private void reSourceS1FromSnapshot(String s1State) {
+        t.msg("{\"t\":\"state\",\"room\":\"room1\",\"nowPlaying\":null,\"queue\":[],\"listeners\":1}");
+        t.msg(s1State);
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+        assertEquals(V1, room.getCurrentVideoId());
+        assertTrue(room.isSongFromState());
+        assertTrue("re-sourcing the playing song opens nothing", opened.isEmpty());
+    }
+
+    /** Re-sources s1 with startedAt, then delivers the host skip snapshot to s2 (opens V2 once). */
+    private void skipFromS1ToS2() {
+        reSourceS1FromSnapshot(JukeboxRoomClientTest.stateAt("s1", V1, s1StartedAtMs, serverNowMs));
+        t.msg(JukeboxRoomClientTest.stateAt("s2", V2, s2StartedAtMs, serverNowMs + 1_000L));
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+        assertEquals("a host skip must switch the TV to the new room song at once",
+                Arrays.asList(V2), opened);
+        assertEquals(V2, room.getCurrentVideoId());
+        assertEquals("s2", room.getCurrentSongId());
+    }
+
+    /** Settles {@code videoId}'s load into audible playback with an advancing playhead. */
+    private void settlePlaying(String videoId) {
+        wired.onVideoLoaded(Video.from(videoId));
+        playing[0] = true;
+        positionMs[0] = 5_000L;
+        advanceWithClock[0] = true;
+        clockBase[0] = SystemClock.elapsedRealtime();
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+        assertEquals(videoId, presenter.getVideo().videoId);
+    }
+
+    /**
+     * Exercises the bridge-TV window between {@code play("s2", s2VideoId)} (which resets
+     * startedAt to 0) and s2's own snapshot: delivers a lagging s1/V1 snapshot, pins
+     * that play stays authoritative through a repeat {@code onVideoLoaded} and 30 s of
+     * watchdog while s1's 10 s position is captured under V1, then verifies s2's own
+     * snapshot restores s2's room position.
+     */
+    private void runBridgeTvLaggingS1Window(String s2VideoId, List<String> expectedOpened)
+            throws Exception {
+        ActivityController<Activity> join = joinScreenOnTop();
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+
+        t.msg(JukeboxRoomClientTest.stateAt("s1", V1, s1StartedAtMs, serverNowMs));
+        t.msg(JukeboxRoomClientTest.play("s2", s2VideoId));
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+        assertEquals("authoritative play opens only what is not already loaded",
+                expectedOpened, opened);
+        settlePlaying(s2VideoId);
+
+        t.msg(JukeboxRoomClientTest.stateAt("s1", V1, s1StartedAtMs, s1StartedAtMs + 10_000L));
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+        assertEquals("lagging s1 must not open anything over s2", expectedOpened, opened);
+        assertEquals("play stays authoritative: songId remains s2", "s2", room.getCurrentSongId());
+        assertEquals("play stays authoritative: videoId remains on s2",
+                s2VideoId, room.getCurrentVideoId());
+        assertFalse("s2 stays play-sourced", room.isSongFromState());
+        assertFalse("lagging-snapshot guard does not reject while startedAt is 0",
+                logged("JukeboxRoom", "lagging snapshot"));
+        assertEquals("lagging s1 position is captured before adoption is skipped",
+                10_000L, room.getRoomPositionMs(V1));
+        if (!V1.equals(s2VideoId)) {
+            assertEquals("different-video room position stays unknown until s2's own snapshot",
+                    -1L, room.getRoomPositionMs(s2VideoId));
+        }
+
+        wired.onVideoLoaded(Video.from(s2VideoId));
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+        runFor(30_000L);
+        assertEquals("repeat onVideoLoaded and 30 s of watchdog open nothing",
+                expectedOpened, opened);
+        assertEquals(s2VideoId, presenter.getVideo().videoId);
+        assertTrue(playing[0]);
+        assertEquals("s2", room.getCurrentSongId());
+        assertEquals(0, t.count("ended"));
+
+        t.msg(JukeboxRoomClientTest.stateAt("s2", s2VideoId, s2StartedAtMs, s2StartedAtMs + 35_000L));
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+        assertEquals("s2's own snapshot sets s2's room position",
+                35_000L, room.getRoomPositionMs(s2VideoId));
+        if (!V1.equals(s2VideoId)) {
+            assertEquals("V1's stale position is replaced once s2's snapshot arrives",
+                    -1L, room.getRoomPositionMs(V1));
+        }
+        assertEquals("s2", room.getCurrentSongId());
+        assertFalse(room.isSongFromState());
+        assertEquals(expectedOpened, opened);
+
+        join.pause().stop().destroy();
+    }
+
+    /** Delivers a lagging s1 snapshot and asserts the client rejected both song and position. */
+    private void deliverLaggingS1AndAssertRejected() {
+        t.msg(JukeboxRoomClientTest.stateAt("s1", V1, s1StartedAtMs, s1StartedAtMs + 10_000L));
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+        assertEquals("a lagging snapshot of the previous song must not cut the current song",
+                Arrays.asList(V2), opened);
+        assertEquals("the room must stay on s2, never reverting to s1", V2, room.getCurrentVideoId());
+        assertEquals("s2", room.getCurrentSongId());
+        assertTrue("s2's room position must survive a lagging snapshot",
+                room.getRoomPositionMs(V2) >= 0L);
+        assertEquals("a lagging snapshot's position must not be recorded",
+                -1L, room.getRoomPositionMs(V1));
+        assertTrue("the lagging snapshot rejection must be logged by the client",
+                logged("JukeboxRoom", "lagging snapshot"));
+    }
+
+    /** Verifies a newer snapshot (s3/V3) and an authoritative "play" (s4/V4) still switch at once. */
+    private void assertNewerSnapshotAndPlayStillSwitch() {
+        t.msg(JukeboxRoomClientTest.stateAt("s3", V3, serverNowMs + 40_000L, serverNowMs + 41_000L));
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+        assertEquals("a newer snapshot must still open the new room song at once",
+                Arrays.asList(V2, V3), opened);
+        assertEquals(V3, presenter.getVideo().videoId);
+
+        t.msg(JukeboxRoomClientTest.play("s4", V4));
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+        assertEquals("an authoritative play must still switch at once",
+                Arrays.asList(V2, V3, V4), opened);
+        assertEquals(V4, room.getCurrentVideoId());
+        assertEquals(V4, presenter.getVideo().videoId);
     }
 
     /** Runs the main looper (and the clock) forward by {@code ms}. */
