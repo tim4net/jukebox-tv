@@ -7,10 +7,10 @@ apply from: "$rootDir/gradle/pitest-jukebox.gradle"
 
 // Jukebox bridge token. The committed jukebox_bridge_token string (stjukebox flavor) is
 // empty and stays empty: only the stjukebox RELEASE build overrides it, with the
-// JUKEBOX_BRIDGE_TOKEN environment variable (or -PJUKEBOX_BRIDGE_TOKEN). Debug builds,
-// unit tests and a release build without the variable all read the empty one.
-def jukeboxBridgeToken = System.getenv("JUKEBOX_BRIDGE_TOKEN")
-        ?: project.findProperty("JUKEBOX_BRIDGE_TOKEN") ?: ""
+// JUKEBOX_BRIDGE_TOKEN environment variable. Not a -P property: those are readable in
+// process lists and build scans. Debug builds, unit tests and a release build without
+// the variable all read the empty one.
+def jukeboxBridgeToken = System.getenv("JUKEBOX_BRIDGE_TOKEN") ?: ""
 def jukeboxBridgeTokenRes = layout.buildDirectory.dir("generated/jukeboxBridgeToken/res")
 def jukeboxTokenResName = "jukebox_bridge_token"
 
@@ -119,6 +119,8 @@ tasks.matching { it.name.contains("StjukeboxRelease") }.configureEach {
 def jukeboxBridgeTokenFingerprint = java.security.MessageDigest.getInstance("SHA-256")
         .digest(jukeboxBridgeToken.getBytes("UTF-8")).encodeHex().toString()
 tasks.matching { it.name in ["mergeStjukeboxReleaseResources", "packageStjukeboxReleaseResources"] }.configureEach {
+    // Their outputs carry the token: they never enter a build cache.
+    outputs.cacheIf { false }
     inputs.property("jukeboxBridgeTokenFingerprint", jukeboxBridgeTokenFingerprint)
 }
 
