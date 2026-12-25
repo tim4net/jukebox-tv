@@ -165,7 +165,7 @@ public final class JukeboxRoom {
 
     private HandlerThread mThread;
     private Handler mThreadHandler;
-    private JukeboxRoomClient mClient;
+    private volatile JukeboxRoomClient mClient;
     /** True while a client.start() is posted but hasn't run yet (async executor). */
     private volatile boolean mStartPending;
     private volatile boolean mActive;
@@ -260,6 +260,8 @@ public final class JukeboxRoom {
         }
         mActive = true;
         JukeboxMode.setRoomActive(true);
+        // The room exists: from now on a NEXT press on the TV's remote is its host skip.
+        JukeboxMode.setNextPressListener(this::hostSkip);
         // Flag tracks the current song, not the socket. A fresh room is idle until "play".
         syncSongFlag();
         final JukeboxRoomClient client = mClient;
@@ -322,6 +324,7 @@ public final class JukeboxRoom {
         JukeboxLog.i(LOG_TAG, "stop");
         mActive = false;
         JukeboxMode.setRoomActive(false);
+        JukeboxMode.setNextPressListener(null);
         final JukeboxRoomClient client = mClient;
         if (client != null) {
             // Drop the song before the async stop, so a restart doesn't look "now playing".
@@ -515,6 +518,21 @@ public final class JukeboxRoom {
             return;
         }
         client.songEnded(videoId, positionMs);
+    }
+
+    /**
+     * The TV created this room, so a NEXT press on its remote asks the server to
+     * advance past the current song. {@link JukeboxRoomClient#skip()} makes the whole
+     * decision and sends under its own lock; a room that is stopped or has no client
+     * never gets that far.
+     */
+    public void hostSkip() {
+        JukeboxRoomClient client = mClient;
+        if (client == null || !mActive) {
+            JukeboxLog.i(LOG_TAG, "skip not sent: room inactive");
+            return;
+        }
+        client.skip();
     }
 
     /** See {@link JukeboxRoomClient#reportPlaying(String, Integer, Integer, String)}. */

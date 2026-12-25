@@ -663,6 +663,30 @@ public class JukeboxRoomClientTest {
     }
 
     @Test
+    public void skipOnlyLeavesAStartedRoomThatHasASongItHostsOnALiveSocket() throws Exception {
+        long[] now = {0L};
+        c.setClockForTests(() -> now[0]);
+
+        c.skip();
+        assertEquals("not started", 0, t.count("skip"));
+        c.start();
+        t.open();
+        c.skip();
+        assertEquals("connected but idle", 0, t.count("skip"));
+        t.msg(play("s1", V1));
+        store.put("own_room", "anotherroom000000000000");
+        c.skip();
+        assertEquals("a joined room", 0, t.count("skip"));
+        store.put("own_room", "room1");
+        c.skip();
+        assertEquals("own room, song set, live socket", 1, t.count("skip"));
+        now[0] += JukeboxRoomClient.SKIP_PRESS_WINDOW_MS;
+        c.stop();
+        c.skip();
+        assertEquals("stopped", 1, t.count("skip"));
+    }
+
+    @Test
     public void newerSnapshotUpdatesStateAdoptedSongBeforeItsPlay() {
         c.start(); t.open();
         t.msg(state("s1", V1)); // snapshot #1 adopts s1

@@ -13,6 +13,7 @@ import android.view.KeyEvent;
 public final class JukeboxMode {
     private static volatile boolean sSongSet;
     private static volatile boolean sRoomActive;
+    private static volatile Runnable sNextPressListener;
 
     private JukeboxMode() {
     }
@@ -35,6 +36,24 @@ public final class JukeboxMode {
     /** True while a jukebox room exists, even when it is connected but idle (no song). */
     public static boolean isRoomActive() {
         return sRoomActive;
+    }
+
+    /** @param listener receives the TV's NEXT presses for the room; null removes it. */
+    public static void setNextPressListener(Runnable listener) {
+        sNextPressListener = listener;
+    }
+
+    /**
+     * Hands a NEXT press (remote key, media session, player button) to the room
+     * listener the stjukebox flavor registered: the TV hosts the room, so the
+     * press asks the server to advance. Other flavors register no listener, so
+     * this does nothing there.
+     */
+    public static void dispatchNextPress() {
+        Runnable listener = sNextPressListener;
+        if (listener != null) {
+            listener.run();
+        }
     }
 
     /**
