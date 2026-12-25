@@ -45,12 +45,19 @@ public class JukeboxRoomTest {
     static final String JOINED_ROOM = "joinedroomid1234567890";
     /** Joined from parts so no token-shaped literal is ever in the tree. */
     static final String TOKEN = "unit" + "-test" + "-bridge";
+    /** Android's key repeat: first repeat after ~500 ms, then one every ~50 ms. */
+    static final long KEY_REPEAT_DELAY_MS = 500L;
+    static final long KEY_REPEAT_PERIOD_MS = 50L;
+    static final long FIRST_PRESS_AT_MS = 10_000L;
 
     JukeboxRoomClientTest.FakeTransport t;
     JukeboxRoomClientTest.FakeHttp http;
     JukeboxRoomClientTest.FakeScheduler sch;
     JukeboxRoomClientTest.MapStore store;
     JukeboxRoom room;
+    JukeboxRoomClient client;
+    /** The client's monotonic clock while a test presses NEXT. */
+    long nowMs = FIRST_PRESS_AT_MS;
     /** Bridge token the next client is built with; the host-skip tests set theirs. */
     String token = "";
     final List<HandlerThread> threads = new ArrayList<>();
@@ -69,7 +76,8 @@ public class JukeboxRoomTest {
         room = new JukeboxRoom(app, (thread, listener) -> {
             threads.add(thread);
             clientsBuilt++;
-            return new JukeboxRoomClient(ORIGIN, t, http, sch, store, listener, token);
+            client = new JukeboxRoomClient(ORIGIN, t, http, sch, store, listener, token);
+            return client;
         }, Runnable::run);
     }
 
@@ -276,9 +284,52 @@ public class JukeboxRoomTest {
         assertEquals("the token the socket said bridge-hello with",
                 t.only("bridge-hello").getString("token"), skip.getString("token"));
 
+        nowMs += JukeboxRoomClient.SKIP_PRESS_WINDOW_MS;
         pressNext(presenter);
 
         assertEquals("a second press is a second, single frame", 2, t.count("skip"));
+    }
+
+    @Test
+    public void heldNextKeySendsOneSkipFrameHoweverLongItIsHeld() throws Exception {
+        PlaybackPresenter presenter = hostingTv();
+        play("s1", JukeboxRoomClientTest.V1);
+        pressNext(presenter);
+
+        for (long heldMs = KEY_REPEAT_DELAY_MS; heldMs <= 8_000L; heldMs += KEY_REPEAT_PERIOD_MS) {
+            nowMs = FIRST_PRESS_AT_MS + heldMs;
+            pressNext(presenter);
+        }
+
+        assertEquals("8 s of key repeats are still one press: " + t.count("skip") + " frames",
+                1, t.count("skip"));
+        assertTrue(logged("skip not sent: key repeat"));
+
+        nowMs = FIRST_PRESS_AT_MS + 8_000L + JukeboxRoomClient.SKIP_PRESS_WINDOW_MS;
+        pressNext(presenter);
+        nowMs += 1_000L;
+        pressNext(presenter);
+        assertEquals("a remote whose first repeat comes after 1 s (the accessibility maximum)"
+                + " sends no second frame either", 2, t.count("skip"));
+    }
+
+    @Test
+    public void nextPressedAgainAfterTheWindowSendsASecondFrame() throws Exception {
+        PlaybackPresenter presenter = hostingTv();
+        play("s1", JukeboxRoomClientTest.V1);
+        pressNext(presenter);
+
+        nowMs += JukeboxRoomClient.SKIP_PRESS_WINDOW_MS - 1;
+        pressNext(presenter);
+        assertEquals("1 ms before the window ends this is still the same press", 1, t.count("skip"));
+
+        nowMs += JukeboxRoomClient.SKIP_PRESS_WINDOW_MS - 1;
+        pressNext(presenter);
+        assertEquals("the swallowed press re-armed the window", 1, t.count("skip"));
+
+        nowMs += JukeboxRoomClient.SKIP_PRESS_WINDOW_MS + 1;
+        pressNext(presenter);
+        assertEquals("a whole window after the last press: a new press", 2, t.count("skip"));
     }
 
     @Test
@@ -384,6 +435,7 @@ public class JukeboxRoomTest {
         presenter.getController(JukeboxRoomController.class).onInit();
         room.start();
         t.open();
+        client.setClockForTests(() -> nowMs);
         idleMainLooper();
         return presenter;
     }

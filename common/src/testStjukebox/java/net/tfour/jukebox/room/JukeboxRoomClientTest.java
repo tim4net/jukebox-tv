@@ -664,6 +664,9 @@ public class JukeboxRoomClientTest {
 
     @Test
     public void skipOnlyLeavesAStartedRoomThatHasASongItHostsOnALiveSocket() throws Exception {
+        long[] now = {0L};
+        c.setClockForTests(() -> now[0]);
+
         c.skip();
         assertEquals("not started", 0, t.count("skip"));
         c.start();
@@ -677,6 +680,7 @@ public class JukeboxRoomClientTest {
         store.put("own_room", "room1");
         c.skip();
         assertEquals("own room, song set, live socket", 1, t.count("skip"));
+        now[0] += JukeboxRoomClient.SKIP_PRESS_WINDOW_MS;
         c.stop();
         c.skip();
         assertEquals("stopped", 1, t.count("skip"));
