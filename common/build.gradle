@@ -41,7 +41,7 @@ def generateJukeboxBridgeTokenRes = tasks.register("generateJukeboxBridgeTokenRe
             value.append('"')
         }
         def xml = new StringBuilder('<?xml version="1.0" encoding="utf-8"?>\n<resources>\n')
-                .append("    <string translatable=\"false\" name=\"${resName}\">")
+                .append("    <string translatable=\"false\" formatted=\"false\" name=\"${resName}\">")
                 .append(value)
                 .append("</string>\n</resources>\n")
         def values = new File(resDir.get().asFile, "values/${resName}.xml")
@@ -103,14 +103,14 @@ android {
 
 android {
     sourceSets {
-        stjukeboxRelease.res.srcDir(jukeboxBridgeTokenRes.get().asFile)
+        stjukeboxRelease.res.srcDir(generateJukeboxBridgeTokenRes)
     }
 }
 
-// Both resource merges of the variant read the generated directory (the AAR packaging
-// merge does not go through mergeStjukeboxReleaseResources).
-tasks.matching { it.name in ["preStjukeboxReleaseBuild", "mergeStjukeboxReleaseResources",
-                             "packageStjukeboxReleaseResources"] }.configureEach {
+// AGP 7.4 resolves a srcDir to plain files, so the generator's task-output dependency does
+// not reach the tasks that read this variant's res sources. Every task of the variant
+// waits for the generator instead, merges and lint alike.
+tasks.matching { it.name.contains("StjukeboxRelease") }.configureEach {
     dependsOn(generateJukeboxBridgeTokenRes)
 }
 // The override changes content in place. AGP's incremental resource merge credits a
