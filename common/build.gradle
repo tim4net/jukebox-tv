@@ -107,15 +107,19 @@ android {
     }
 }
 
-tasks.matching { it.name in ["preStjukeboxReleaseBuild", "mergeStjukeboxReleaseResources"] }.configureEach {
+// Both resource merges of the variant read the generated directory (the AAR packaging
+// merge does not go through mergeStjukeboxReleaseResources).
+tasks.matching { it.name in ["preStjukeboxReleaseBuild", "mergeStjukeboxReleaseResources",
+                             "packageStjukeboxReleaseResources"] }.configureEach {
     dependsOn(generateJukeboxBridgeTokenRes)
 }
 // The override changes content in place. AGP's incremental resource merge credits a
 // changed file to one of its data sets only, so the other would keep the old value:
-// a changed token reruns the merge from scratch. Only the fingerprint is an input.
-tasks.matching { it.name == "mergeStjukeboxReleaseResources" }.configureEach {
-    inputs.property("jukeboxBridgeTokenFingerprint",
-            java.security.MessageDigest.getInstance("SHA-256").digest(jukeboxBridgeToken.getBytes("UTF-8")).encodeHex().toString())
+// a changed token reruns both merges from scratch. Only the fingerprint is an input.
+def jukeboxBridgeTokenFingerprint = java.security.MessageDigest.getInstance("SHA-256")
+        .digest(jukeboxBridgeToken.getBytes("UTF-8")).encodeHex().toString()
+tasks.matching { it.name in ["mergeStjukeboxReleaseResources", "packageStjukeboxReleaseResources"] }.configureEach {
+    inputs.property("jukeboxBridgeTokenFingerprint", jukeboxBridgeTokenFingerprint)
 }
 
 dependencies {
