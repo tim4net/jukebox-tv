@@ -5,6 +5,51 @@ apply plugin: 'com.android.library'
 // Registers the pitestMutate task; see gradle/pitest-jukebox.gradle.
 apply from: "$rootDir/gradle/pitest-jukebox.gradle"
 
+// Jukebox bridge token. The committed jukebox_bridge_token string (stjukebox flavor) is
+// empty and stays empty: only the stjukebox RELEASE build overrides it, with the
+// JUKEBOX_BRIDGE_TOKEN environment variable (or -PJUKEBOX_BRIDGE_TOKEN). Debug builds,
+// unit tests and a release build without the variable all read the empty one.
+def jukeboxBridgeToken = System.getenv("JUKEBOX_BRIDGE_TOKEN")
+        ?: project.findProperty("JUKEBOX_BRIDGE_TOKEN") ?: ""
+def jukeboxBridgeTokenRes = layout.buildDirectory.dir("generated/jukeboxBridgeToken/res")
+def jukeboxTokenResName = "jukebox_bridge_token"
+
+def generateJukeboxBridgeTokenRes = tasks.register("generateJukeboxBridgeTokenRes") {
+    def token = jukeboxBridgeToken
+    def resDir = jukeboxBridgeTokenRes
+    def resName = jukeboxTokenResName
+    description = "Writes the stjukebox release override of ${resName}."
+    outputs.dir(resDir)
+    // No declared input: the token's value must never reach Gradle's task history.
+    outputs.upToDateWhen { false }
+    doLast {
+        def value = new StringBuilder()
+        if (!token.isEmpty()) {
+            value.append('"')
+            token.each { String ch ->
+                switch (ch) {
+                    case '\\': value.append('\\\\'); break
+                    case '"': value.append('\\"'); break
+                    case '\n': value.append('\\n'); break
+                    case '\t': value.append('\\t'); break
+                    case '&': value.append('&amp;'); break
+                    case '<': value.append('&lt;'); break
+                    case '>': value.append('&gt;'); break
+                    default: value.append(ch)
+                }
+            }
+            value.append('"')
+        }
+        def xml = new StringBuilder('<?xml version="1.0" encoding="utf-8"?>\n<resources>\n')
+                .append("    <string translatable=\"false\" name=\"${resName}\">")
+                .append(value)
+                .append("</string>\n</resources>\n")
+        def values = new File(resDir.get().asFile, "values/${resName}.xml")
+        values.parentFile.mkdirs()
+        values.setText(xml.toString(), "UTF-8")
+    }
+}
+
 android {
     // FIX: Default interface methods are only supported starting with Android N (--min-api 24)
     compileOptions {
@@ -54,6 +99,23 @@ android {
         stjukebox { matchingFallbacks = ['ststable'] }
         stfdroid {}
     }
+}
+
+android {
+    sourceSets {
+        stjukeboxRelease.res.srcDir(jukeboxBridgeTokenRes.get().asFile)
+    }
+}
+
+tasks.matching { it.name in ["preStjukeboxReleaseBuild", "mergeStjukeboxReleaseResources"] }.configureEach {
+    dependsOn(generateJukeboxBridgeTokenRes)
+}
+// The override changes content in place. AGP's incremental resource merge credits a
+// changed file to one of its data sets only, so the other would keep the old value:
+// a changed token reruns the merge from scratch. Only the fingerprint is an input.
+tasks.matching { it.name == "mergeStjukeboxReleaseResources" }.configureEach {
+    inputs.property("jukeboxBridgeTokenFingerprint",
+            java.security.MessageDigest.getInstance("SHA-256").digest(jukeboxBridgeToken.getBytes("UTF-8")).encodeHex().toString())
 }
 
 dependencies {
