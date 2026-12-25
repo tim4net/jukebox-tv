@@ -51,9 +51,12 @@ easy-to-re-apply hunk.
   browse UI completely untouched. The room keeps running after the activity is left.
 - **Known race (accepted):** upstream autoplay may briefly start a suggestion after a song ends
   before the room's next `play` arrives — the room play wins (it opens over whatever is playing).
-- **Bridge token (open item):** if the server sets `BRIDGE_TOKEN`, the TV must send it in
-  `bridge-hello`/`next`/`playing`. It is kept in `jukebox_bridge_token` (currently **empty**);
-  a real token must never be committed.
+- **Bridge token:** if the server sets `BRIDGE_TOKEN`, the TV must send it in
+  `bridge-hello`/`skip`/`playing`. It is read from `jukebox_bridge_token`, committed
+  **empty** (pinned by `BridgeTokenTest` and `scripts/check-no-bridge-token.sh`). Only the
+  stjukebox **release** build overrides it: `common/build.gradle` generates a release-only
+  resource from the `JUKEBOX_BRIDGE_TOKEN` environment variable (or `-PJUKEBOX_BRIDGE_TOKEN`).
+  Debug builds, unit tests and a release build without the variable keep the empty token.
 - **Remote NEXT = host skip (2510):** while the TV hosts its own room (`isJoinedRoom()`
   false), the room is active and a song is set, NEXT on the Fire TV remote sends one
   `{"t":"skip","token":T}` frame on the bridge-hello'd socket (`JukeboxRoomClient.skip()`);
