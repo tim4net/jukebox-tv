@@ -593,6 +593,28 @@ public class JukeboxStoppedPlayerRecoveryTest {
         join.pause().stop().destroy();
     }
 
+    @Test
+    public void watchdogBudgetComesBackAfterASingleReopen() throws Exception {
+        ActivityController<Activity> join = joinScreenOnTop();
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+
+        playerStopsWithoutPausing();
+
+        runFor(2 * TICK_MS);
+        assertEquals(Arrays.asList(V1), opened);
+        wired.onVideoLoaded(Video.from(V1));
+        theSongReallyPlaysAgain();
+        runFor(3 * TICK_MS);
+        assertEquals("a playing song is never reopened", Arrays.asList(V1), opened);
+        assertTrue("one spent reopen must come back too",
+                logged("JukeboxPopup", "reopen budget reset for " + V1 + " (1 spent)"));
+
+        theSongStallsAgain();
+        spendTheWholeWatchdogBudget();
+
+        join.pause().stop().destroy();
+    }
+
     /**
      * A host may queue the same video again as a NEW song. On a TV that is not
      * a bridge the snapshot is the only instruction, so the "already ended"
