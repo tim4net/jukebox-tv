@@ -376,11 +376,14 @@ public class JukeboxRoomTest {
     @Test
     public void nextAfterTheRoomStoppedSendsNothing() throws Exception {
         PlaybackPresenter presenter = hostingTv();
+        play("s1", JukeboxRoomClientTest.V1);
         room.stop();
+        ShadowLog.clear();
 
-        pressNext(presenter);
+        presenter.onNextClicked();
 
         assertEquals(0, t.count("skip"));
+        assertFalse("a stopped room is no longer asked to skip", logged("skip not sent"));
     }
 
     @Test

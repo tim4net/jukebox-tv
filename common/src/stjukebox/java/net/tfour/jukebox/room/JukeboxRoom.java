@@ -324,6 +324,7 @@ public final class JukeboxRoom {
         JukeboxLog.i(LOG_TAG, "stop");
         mActive = false;
         JukeboxMode.setRoomActive(false);
+        JukeboxMode.setNextPressListener(null);
         final JukeboxRoomClient client = mClient;
         if (client != null) {
             // Drop the song before the async stop, so a restart doesn't look "now playing".
