@@ -55,7 +55,8 @@ easy-to-re-apply hunk.
   `bridge-hello`/`skip`/`playing`. It is read from `jukebox_bridge_token`, committed
   **empty** (pinned by `BridgeTokenTest` and `scripts/check-no-bridge-token.sh`). Only the
   stjukebox **release** build overrides it: `common/build.gradle` generates a release-only
-  resource from the `JUKEBOX_BRIDGE_TOKEN` environment variable (or `-PJUKEBOX_BRIDGE_TOKEN`).
+  resource from the `JUKEBOX_BRIDGE_TOKEN` environment variable (never a `-P` property, which
+  process lists and build scans would show).
   Debug builds, unit tests and a release build without the variable keep the empty token.
 - **Remote NEXT = host skip (2510):** while the TV hosts its own room (`isJoinedRoom()`
   false), the room is active and a song is set, NEXT on the Fire TV remote sends one
@@ -64,13 +65,17 @@ easy-to-re-apply hunk.
   skip-next key, the media session's skip-to-next, the player's next button) ends in
   `PlaybackPresenter.onNextClicked()`, where `VideoLoaderController` hands the press to the
   `JukeboxMode` next-press listener that `JukeboxRoom.start()` registers — `common/main`
-  never references the flavor. Nothing is sent in a joined room (another TV is the host),
-  without a song, after the room stopped, or while the socket is down (logged, never the
-  token); Previous is unchanged. Key repeats never reach it: `VideoPlayerGlue.onKey` lets
-  one ACTION_DOWN per press through.
+  never references the flavor, and `VideoStateController.onNextClicked()` hands the press
+  through untouched. The client decides and sends under its own lock: nothing leaves for a
+  stopped client, without a song, in a joined room (another TV is the host) or on a dead
+  socket (each logged, never the token), and `stop()` unregisters the listener. One frame
+  per press burst: a press within `JukeboxRoomClient.SKIP_PRESS_WINDOW_MS` (1.2 s) of the
+  previous one is a key repeat, whichever route it came by (remote key, media session,
+  gamepad), and only re-arms the window, so a held key sends one skip however long it is
+  held. Previous is unchanged.
 - Server protocol summary (authoritative copy): create `POST {origin}/api/rooms` →
   `{"room":"<22-char>","code":"<6-char>"}`; state check `GET {origin}/api/r/{room}/state`;
-  WebSocket `{ws|wss}://.../api/r/{room}/ws`; client sends `bridge-hello`/`next`/`playing`/`ping`;
+  WebSocket `{ws|wss}://.../api/r/{room}/ws`; client sends `bridge-hello`/`next`/`skip`/`playing`/`ping`;
   server sends `bridge-ack`, `play` (after ack if something is playing, and after every advance),
   `state`, `pong`, `error`, `closed`; `videoId` must match `^[A-Za-z0-9_-]{11}$` (others are
   ignored); phone join URL `{origin}/r/{room}`.

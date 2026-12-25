@@ -23,6 +23,7 @@ public class JukeboxModeTest {
     public void tearDown() {
         JukeboxMode.setRoomActive(false);
         JukeboxMode.setSongSet(false);
+        JukeboxMode.setNextPressListener(null);
     }
 
     @Test
