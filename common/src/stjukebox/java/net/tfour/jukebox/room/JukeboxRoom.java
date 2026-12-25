@@ -165,7 +165,7 @@ public final class JukeboxRoom {
 
     private HandlerThread mThread;
     private Handler mThreadHandler;
-    private JukeboxRoomClient mClient;
+    private volatile JukeboxRoomClient mClient;
     /** True while a client.start() is posted but hasn't run yet (async executor). */
     private volatile boolean mStartPending;
     private volatile boolean mActive;
@@ -521,20 +521,17 @@ public final class JukeboxRoom {
 
     /**
      * The TV created this room, so a NEXT press on its remote asks the server to
-     * advance past the current song ({@link JukeboxRoomClient#skip()}). Nothing is
-     * sent while the room is stopped or idle (no song set), or in a joined room,
-     * whose host is a different TV.
+     * advance past the current song. {@link JukeboxRoomClient#skip()} makes the whole
+     * decision and sends under its own lock; a room that is stopped or has no client
+     * never gets that far.
      */
     public void hostSkip() {
-        if (getCurrentVideoId() == null) {
-            JukeboxLog.i(LOG_TAG, "skip not sent: no room song");
+        JukeboxRoomClient client = mClient;
+        if (client == null || !mActive) {
+            JukeboxLog.i(LOG_TAG, "skip not sent: room inactive");
             return;
         }
-        if (isJoinedRoom()) {
-            JukeboxLog.i(LOG_TAG, "skip not sent: joined room (this TV is not its host)");
-            return;
-        }
-        mClient.skip();
+        client.skip();
     }
 
     /** See {@link JukeboxRoomClient#reportPlaying(String, Integer, Integer, String)}. */

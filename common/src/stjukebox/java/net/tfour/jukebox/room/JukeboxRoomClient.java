@@ -436,16 +436,26 @@ public class JukeboxRoomClient {
     }
 
     /**
-     * Asks the server to advance past the current song (the host's skip). One frame
-     * per call. A socket that is down drops the frame: that is logged, never with
-     * the token.
+     * Asks the server to advance past the current song (the host's skip), for a NEXT
+     * press on the hosting TV's remote. Decided and sent under this lock: a concurrent
+     * stop, join or state change cannot let a frame through. Sent only while this client
+     * is running with a current song, in a room the TV created, on a live socket. Every
+     * refusal is logged, never with the token.
      */
     public synchronized void skip() {
-        if (mConnected && mTransport.send(JukeboxProtocol.skip(mToken))) {
-            JukeboxLog.i(LOG_TAG, "skip sent");
-        } else {
-            JukeboxLog.i(LOG_TAG, "skip not sent: socket down");
+        if (!mRunning || mCurrentSongId == null) {
+            JukeboxLog.i(LOG_TAG, "skip not sent: no room song");
+            return;
         }
+        if (isJoinedRoom()) {
+            JukeboxLog.i(LOG_TAG, "skip not sent: joined room (this TV is not its host)");
+            return;
+        }
+        if (!mConnected || !mTransport.send(JukeboxProtocol.skip(mToken))) {
+            JukeboxLog.i(LOG_TAG, "skip not sent: socket down");
+            return;
+        }
+        JukeboxLog.i(LOG_TAG, "skip sent");
     }
 
     /** Reports playback state on load/play/pause; ignored unless videoId is the current song. */

@@ -282,6 +282,13 @@ public class JukeboxRoomTest {
     }
 
     @Test
+    public void hostSkipWithoutAClientIsHarmless() throws Exception {
+        room.hostSkip();
+
+        assertEquals(0, t.count("skip"));
+    }
+
+    @Test
     public void nextWithoutARoomSongSendsNothing() throws Exception {
         PlaybackPresenter presenter = hostingTv();
         assertTrue(room.isActive());
