@@ -536,29 +536,15 @@ public class JukeboxStoppedPlayerRecoveryTest {
         ActivityController<Activity> join = joinScreenOnTop();
         Shadows.shadowOf(Looper.getMainLooper()).idle();
 
-        playing[0] = false;
-        playWhenReady[0] = true; // stopped, not paused
+        playerStopsWithoutPausing();
 
         // Spend the whole budget on the first stall (two reopens), then a third
         // attempt is refused.
-        runFor(2 * TICK_MS);
-        assertEquals(Arrays.asList(V1), opened);
-        wired.onVideoLoaded(Video.from(V1));
-        playing[0] = false;
-        runFor(2 * TICK_MS);
-        assertEquals(Arrays.asList(V1, V1), opened);
-        wired.onVideoLoaded(Video.from(V1));
-        playing[0] = false;
-        runFor(2 * TICK_MS);
-        assertEquals("budget spent: no third reopen for the same stall", 2, opened.size());
-        assertTrue(logged("JukeboxPopup", "watchdog: reopen budget exhausted for " + V1));
+        spendTheWholeWatchdogBudget();
 
         // The song recovers and really plays: the playhead moves on every tick.
         // Two moving ticks are the proof (one may be a reopen's own seek).
-        playing[0] = true;
-        positionMs[0] = 200_000L;
-        advanceWithClock[0] = true;
-        clockBase[0] = SystemClock.elapsedRealtime();
+        theSongReallyPlaysAgain();
         runFor(2 * TICK_MS);
         assertEquals("a playing song is never reopened", 2, opened.size());
         assertFalse("one moving tick is no proof of life yet",
@@ -569,8 +555,7 @@ public class JukeboxStoppedPlayerRecoveryTest {
                 logged("JukeboxPopup", "reopen budget reset for " + V1));
 
         // A later stall of the same song is a new stall: reopen 1/2 again.
-        playing[0] = false;
-        advanceWithClock[0] = false;
+        theSongStallsAgain();
         runFor(2 * TICK_MS);
         assertEquals("a new stall after a real recovery reopens again", 3, opened.size());
         assertTrue(logged("JukeboxPopup", "watchdog: player stopped on the room song (reopen 1/2 for " + V1));
@@ -589,17 +574,9 @@ public class JukeboxStoppedPlayerRecoveryTest {
         ActivityController<Activity> join = joinScreenOnTop();
         Shadows.shadowOf(Looper.getMainLooper()).idle();
 
-        playing[0] = false;
-        playWhenReady[0] = true; // stopped, not paused
+        playerStopsWithoutPausing();
 
-        runFor(2 * TICK_MS);
-        wired.onVideoLoaded(Video.from(V1));
-        playing[0] = false;
-        runFor(2 * TICK_MS);
-        wired.onVideoLoaded(Video.from(V1));
-        playing[0] = false;
-        runFor(2 * TICK_MS);
-        assertEquals("budget spent: no third reopen for the same stall", 2, opened.size());
+        spendTheWholeWatchdogBudget();
 
         // One nudge: audible, the playhead moves once (the seek landing)...
         playing[0] = true;
@@ -691,6 +668,35 @@ public class JukeboxStoppedPlayerRecoveryTest {
         durationMs[0] = V1_DURATION_MS;
         playing[0] = false;
         wired.onPlayEnd();
+    }
+
+    private void playerStopsWithoutPausing() {
+        playing[0] = false;
+        playWhenReady[0] = true;
+    }
+
+    private void spendTheWholeWatchdogBudget() {
+        int before = opened.size();
+        for (int reopen = 0; reopen < 2; reopen++) {
+            runFor(2 * TICK_MS);
+            wired.onVideoLoaded(Video.from(V1));
+            playing[0] = false;
+        }
+        runFor(2 * TICK_MS);
+        assertEquals("budget spent: no third reopen for the same stall", before + 2, opened.size());
+        assertTrue(logged("JukeboxPopup", "watchdog: reopen budget exhausted for " + V1));
+    }
+
+    private void theSongReallyPlaysAgain() {
+        playing[0] = true;
+        positionMs[0] = 200_000L;
+        advanceWithClock[0] = true;
+        clockBase[0] = SystemClock.elapsedRealtime();
+    }
+
+    private void theSongStallsAgain() {
+        playing[0] = false;
+        advanceWithClock[0] = false;
     }
 
     /** Runs the main looper (and the clock) forward by {@code ms}. */
