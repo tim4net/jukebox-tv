@@ -7,6 +7,7 @@ import com.liskovsoft.smartyoutubetv2.common.app.models.playback.JukeboxMode;
 import org.junit.After;
 import org.junit.Test;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
@@ -53,6 +54,19 @@ public class JukeboxModeTest {
         JukeboxMode.setRoomActive(false);
         JukeboxMode.setSongSet(false);
         assertFalse(JukeboxMode.isAutoAdvanceBlocked());
+    }
+
+    @Test
+    public void nextPressReachesTheRoomListenerOnlyWhenRegistered() {
+        int[] presses = {0};
+        JukeboxMode.setNextPressListener(() -> presses[0]++);
+
+        JukeboxMode.dispatchNextPress();
+        assertEquals(1, presses[0]);
+
+        JukeboxMode.setNextPressListener(null);
+        JukeboxMode.dispatchNextPress();
+        assertEquals("other flavors register no listener: the press changes nothing", 1, presses[0]);
     }
 
     @Test

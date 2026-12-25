@@ -260,6 +260,8 @@ public final class JukeboxRoom {
         }
         mActive = true;
         JukeboxMode.setRoomActive(true);
+        // The room exists: from now on a NEXT press on the TV's remote is its host skip.
+        JukeboxMode.setNextPressListener(this::hostSkip);
         // Flag tracks the current song, not the socket. A fresh room is idle until "play".
         syncSongFlag();
         final JukeboxRoomClient client = mClient;
@@ -515,6 +517,24 @@ public final class JukeboxRoom {
             return;
         }
         client.songEnded(videoId, positionMs);
+    }
+
+    /**
+     * The TV created this room, so a NEXT press on its remote asks the server to
+     * advance past the current song ({@link JukeboxRoomClient#skip()}). Nothing is
+     * sent while the room is stopped or idle (no song set), or in a joined room,
+     * whose host is a different TV.
+     */
+    public void hostSkip() {
+        if (getCurrentVideoId() == null) {
+            JukeboxLog.i(LOG_TAG, "skip not sent: no room song");
+            return;
+        }
+        if (isJoinedRoom()) {
+            JukeboxLog.i(LOG_TAG, "skip not sent: joined room (this TV is not its host)");
+            return;
+        }
+        mClient.skip();
     }
 
     /** See {@link JukeboxRoomClient#reportPlaying(String, Integer, Integer, String)}. */

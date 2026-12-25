@@ -435,6 +435,19 @@ public class JukeboxRoomClient {
         }
     }
 
+    /**
+     * Asks the server to advance past the current song (the host's skip). One frame
+     * per call. A socket that is down drops the frame: that is logged, never with
+     * the token.
+     */
+    public synchronized void skip() {
+        if (mConnected && mTransport.send(JukeboxProtocol.skip(mToken))) {
+            JukeboxLog.i(LOG_TAG, "skip sent");
+        } else {
+            JukeboxLog.i(LOG_TAG, "skip not sent: socket down");
+        }
+    }
+
     /** Reports playback state on load/play/pause; ignored unless videoId is the current song. */
     public synchronized void reportPlaying(String videoId, Integer durationSec, Integer positionSec, String state) {
         if (!isCurrentSongLocked(videoId)) {
