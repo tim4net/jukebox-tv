@@ -1,20 +1,25 @@
 package net.tfour.jukebox.room;
 
 import android.app.Application;
+import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Looper;
 
+import com.liskovsoft.smartyoutubetv2.common.app.presenters.PlaybackPresenter;
 import com.liskovsoft.smartyoutubetv2.common.app.models.playback.JukeboxMode;
 
+import org.json.JSONObject;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.robolectric.annotation.Config;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.Shadows;
-import org.robolectric.annotation.Config;
+import org.robolectric.shadows.ShadowLog;
 
+import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -26,20 +31,28 @@ import static org.junit.Assert.fail;
 
 /**
  * {@link JukeboxRoom#start()} self-healing: a live room is reused, a dead client or
-   socket is rebuilt/reconnected (issue tim4net/jukebox-tv#2). Uses the package-private
- * client-factory/executor seams with fake transport/http/scheduler so no network is
- * involved and everything runs synchronously.
+ * socket is rebuilt/reconnected (issue tim4net/jukebox-tv#2). Plus the host skip a
+ * NEXT press on the TV's remote sends while the TV hosts its own room: the press runs
+ * the real {@link PlaybackPresenter#onNextClicked()} chain into this room and its
+ * client, and one {@code {"t":"skip","token":T}} frame leaves on the fake socket.
+ * Uses the package-private client-factory/executor seams with fake
+ * transport/http/scheduler so no network is involved and everything runs synchronously.
  */
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 28)
 public class JukeboxRoomTest {
     static final String ORIGIN = "https://jukebox.example";
+    static final String JOINED_ROOM = "joinedroomid1234567890";
+    /** Joined from parts so no token-shaped literal is ever in the tree. */
+    static final String TOKEN = "unit" + "-test" + "-bridge";
 
     JukeboxRoomClientTest.FakeTransport t;
     JukeboxRoomClientTest.FakeHttp http;
     JukeboxRoomClientTest.FakeScheduler sch;
     JukeboxRoomClientTest.MapStore store;
     JukeboxRoom room;
+    /** Bridge token the next client is built with; the host-skip tests set theirs. */
+    String token = "";
     final List<HandlerThread> threads = new ArrayList<>();
     int clientsBuilt;
 
@@ -56,12 +69,12 @@ public class JukeboxRoomTest {
         room = new JukeboxRoom(app, (thread, listener) -> {
             threads.add(thread);
             clientsBuilt++;
-            return new JukeboxRoomClient(ORIGIN, t, http, sch, store, listener, "");
+            return new JukeboxRoomClient(ORIGIN, t, http, sch, store, listener, token);
         }, Runnable::run);
     }
 
     @After
-    public void tearDown() {
+    public void tearDown() throws Exception {
         JukeboxMode.setRoomActive(false);
         JukeboxMode.setSongSet(false);
         if (room != null) {
@@ -70,6 +83,12 @@ public class JukeboxRoomTest {
         for (HandlerThread thread : threads) {
             thread.quitSafely();
         }
+        JukeboxMode.setNextPressListener(null);
+        JukeboxForeground.resetForTests();
+        JukeboxForeground.setTestOverride(null);
+        setStatic(JukeboxRoom.class, "sInstance", null);
+        setStatic(PlaybackPresenter.class, "sInstance", null);
+        new Handler(Looper.getMainLooper()).removeCallbacksAndMessages(null);
     }
 
     @Test
@@ -241,6 +260,161 @@ public class JukeboxRoomTest {
         room.backToOwnRoom();
         assertEquals("room1", store.get("room"));
         assertFalse(room.isJoinedRoom());
+    }
+
+    @Test
+    public void nextOnTheHostingTvSendsOneSkipFramePerPress() throws Exception {
+        PlaybackPresenter presenter = hostingTv();
+        play("s1", JukeboxRoomClientTest.V1);
+
+        pressNext(presenter);
+
+        JSONObject skip = t.only("skip");
+        assertEquals("skip", skip.getString("t"));
+        assertEquals("the type and the bridge token, nothing else", 2, skip.length());
+        assertEquals("the token the socket said bridge-hello with",
+                t.only("bridge-hello").getString("token"), skip.getString("token"));
+
+        pressNext(presenter);
+
+        assertEquals("a second press is a second, single frame", 2, t.count("skip"));
+    }
+
+    @Test
+    public void nextWithoutARoomSongSendsNothing() throws Exception {
+        PlaybackPresenter presenter = hostingTv();
+        assertTrue(room.isActive());
+        assertFalse(JukeboxMode.isSongSet());
+
+        pressNext(presenter);
+
+        assertEquals(0, t.count("skip"));
+    }
+
+    @Test
+    public void nextAfterTheRoomStoppedSendsNothing() throws Exception {
+        PlaybackPresenter presenter = hostingTv();
+        room.stop();
+
+        pressNext(presenter);
+
+        assertEquals(0, t.count("skip"));
+    }
+
+    @Test
+    public void nextInAJoinedRoomSendsNothingUntilBackInTheOwnRoom() throws Exception {
+        PlaybackPresenter presenter = hostingTv();
+        play("s1", JukeboxRoomClientTest.V1);
+        joinByCode("TAUGHT");
+        assertTrue(room.isJoinedRoom());
+        play("s2", JukeboxRoomClientTest.V2);
+
+        pressNext(presenter);
+
+        assertEquals("a joined room is hosted by another TV: " + t.sent, 0, t.count("skip"));
+
+        http.stateResponse = "{\"room\":\"room1\",\"queue\":[]}";
+        room.backToOwnRoom();
+        t.open();
+        play("s3", JukeboxRoomClientTest.V2);
+
+        pressNext(presenter);
+
+        t.only("skip");
+    }
+
+    @Test
+    public void nextWithTheSocketDownSendsNothingAndLogsIt() throws Exception {
+        PlaybackPresenter presenter = hostingTv();
+        play("s1", JukeboxRoomClientTest.V1);
+        t.drop();
+
+        pressNext(presenter);
+
+        assertEquals(0, t.count("skip"));
+        assertTrue(logged("skip not sent: socket down"));
+    }
+
+    @Test
+    public void previousSendsNothing() throws Exception {
+        PlaybackPresenter presenter = hostingTv();
+        play("s1", JukeboxRoomClientTest.V1);
+
+        assertTrue(presenter.onPreviousClicked());
+        assertFalse("the bridge token must never be logged", logged(TOKEN));
+
+        assertEquals(0, t.count("skip"));
+    }
+
+    /**
+     * Makes this room the process-wide one in front of the real playback chain,
+     * the way the join screen leaves it: the room controller listens, the socket
+     * is open, the app is in the foreground.
+     */
+    private PlaybackPresenter hostingTv() throws Exception {
+        token = TOKEN;
+        ShadowLog.clear();
+        setStatic(JukeboxRoom.class, "sInstance", room);
+        setStatic(PlaybackPresenter.class, "sInstance", null);
+        JukeboxForeground.setTestOverride(true);
+        PlaybackPresenter presenter = PlaybackPresenter.instance(RuntimeEnvironment.getApplication());
+        presenter.getController(JukeboxRoomController.class).onInit();
+        room.start();
+        t.open();
+        idleMainLooper();
+        return presenter;
+    }
+
+    private void pressNext(PlaybackPresenter presenter) {
+        assertTrue(presenter.onNextClicked());
+        assertFalse("the bridge token must never be logged", logged(TOKEN));
+    }
+
+    /** A server "play" for {@code videoId}: the room opens it through the real presenter. */
+    private void play(String songId, String videoId) {
+        t.msg(JukeboxRoomClientTest.play(songId, videoId));
+        idleMainLooper();
+        assertEquals(videoId, room.getCurrentVideoId());
+    }
+
+    private void joinByCode(String code) {
+        http.stateResponse = "{\"room\":\"" + JOINED_ROOM + "\",\"queue\":[]}";
+        room.joinByCode(code, new JukeboxRoom.JoinCallback() {
+            @Override
+            public void onJoined() {
+            }
+
+            @Override
+            public void onJoinFailed(JukeboxRoomClient.JoinError error) {
+                fail("join failed: " + error);
+            }
+        });
+        t.open();
+        idleMainLooper();
+    }
+
+    private static boolean logged(String fragment) {
+        for (ShadowLog.LogItem item : ShadowLog.getLogs()) {
+            String text = item.msg != null ? item.msg : String.valueOf(item.throwable);
+            if (text.contains(fragment)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static void idleMainLooper() {
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+    }
+
+    private static Application app() {
+        return RuntimeEnvironment.getApplication();
+    }
+
+    private static void setStatic(Class<?> owner, String name, Object value) throws Exception {
+        Field field = owner.getDeclaredField(name);
+        field.setAccessible(true);
+        field.set(null, value);
     }
 
     private static void runAll(List<Runnable> queue) {
