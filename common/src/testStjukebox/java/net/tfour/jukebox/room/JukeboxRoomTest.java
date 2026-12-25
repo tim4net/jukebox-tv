@@ -269,6 +269,7 @@ public class JukeboxRoomTest {
 
         pressNext(presenter);
 
+        assertTrue("a sent skip is logged (never with the token)", logged("skip sent"));
         JSONObject skip = t.only("skip");
         assertEquals("skip", skip.getString("t"));
         assertEquals("the type and the bridge token, nothing else", 2, skip.length());
@@ -289,6 +290,7 @@ public class JukeboxRoomTest {
         pressNext(presenter);
 
         assertEquals(0, t.count("skip"));
+        assertTrue(logged("skip not sent: no room song"));
     }
 
     @Test
@@ -312,6 +314,7 @@ public class JukeboxRoomTest {
         pressNext(presenter);
 
         assertEquals("a joined room is hosted by another TV: " + t.sent, 0, t.count("skip"));
+        assertTrue(logged("skip not sent: joined room"));
 
         http.stateResponse = "{\"room\":\"room1\",\"queue\":[]}";
         room.backToOwnRoom();
@@ -328,6 +331,19 @@ public class JukeboxRoomTest {
         PlaybackPresenter presenter = hostingTv();
         play("s1", JukeboxRoomClientTest.V1);
         t.drop();
+        t.up = true; // the fake would take a frame: the client must not even try its dead socket
+
+        pressNext(presenter);
+
+        assertEquals(0, t.count("skip"));
+        assertTrue(logged("skip not sent: socket down"));
+    }
+
+    @Test
+    public void nextWhenTheSocketRefusesTheFrameLogsIt() throws Exception {
+        PlaybackPresenter presenter = hostingTv();
+        play("s1", JukeboxRoomClientTest.V1);
+        t.up = false; // the client still believes the socket is live
 
         pressNext(presenter);
 
