@@ -27,6 +27,16 @@ public class JukeboxProtocolTest {
     }
 
     @Test
+    public void skipCarriesTheTypeAndTokenOnlyWhenSet() throws Exception {
+        JSONObject s = new JSONObject(JukeboxProtocol.skip("tok"));
+        assertEquals("skip", s.getString("t"));
+        assertEquals("tok", s.getString("token"));
+        assertEquals("a host skip frame is the type and the token, nothing else", 2, s.length());
+        assertFalse(new JSONObject(JukeboxProtocol.skip("")).has("token"));
+        assertFalse(new JSONObject(JukeboxProtocol.skip(null)).has("token"));
+    }
+
+    @Test
     public void playingOmitsUnknownNumbers() throws Exception {
         JSONObject p = new JSONObject(JukeboxProtocol.playing("tok", "s1", "dQw4w9WgXcQ", 215, null, "paused"));
         assertEquals("playing", p.getString("t"));
