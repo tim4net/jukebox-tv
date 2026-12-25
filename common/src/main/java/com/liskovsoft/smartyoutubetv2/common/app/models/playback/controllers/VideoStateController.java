@@ -103,6 +103,13 @@ public class VideoStateController extends BasePlayerController {
 
     @Override
     public boolean onNextClicked() {
+        // A jukebox room song is active: neither the seek to the live position below
+        // nor a state save may touch it; the room owns the queue. Fall through so the
+        // press reaches the jukebox-gated VideoLoaderController.
+        if (JukeboxMode.isSongSet()) {
+            return false;
+        }
+
         // Seek to the actual live position on next
         if (seekToActualLivePosition()) {
             return true;

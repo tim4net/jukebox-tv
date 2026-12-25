@@ -7,6 +7,8 @@ import android.os.Looper;
 
 import com.liskovsoft.smartyoutubetv2.common.app.presenters.PlaybackPresenter;
 import com.liskovsoft.smartyoutubetv2.common.app.models.playback.JukeboxMode;
+import com.liskovsoft.smartyoutubetv2.common.app.models.data.Video;
+import com.liskovsoft.smartyoutubetv2.common.app.views.PlaybackView;
 
 import org.json.JSONObject;
 import org.junit.After;
@@ -19,7 +21,9 @@ import org.robolectric.RuntimeEnvironment;
 import org.robolectric.Shadows;
 import org.robolectric.shadows.ShadowLog;
 
+import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
+import java.lang.reflect.Proxy;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -333,6 +337,24 @@ public class JukeboxRoomTest {
     }
 
     @Test
+    public void nextOnALiveRoomSongBehindTheLiveEdgeSkipsInsteadOfSeeking() throws Exception {
+        PlaybackPresenter presenter = hostingTv();
+        play("s1", JukeboxRoomClientTest.V1);
+        List<String> playerCalls = new ArrayList<>();
+        presenter.setView(liveEdgePlayer(playerCalls));
+        Video liveSong = Video.from(JukeboxRoomClientTest.V1);
+        liveSong.isLive = true;
+        currentVideoIs(presenter, liveSong);
+        playerCalls.clear();
+
+        pressNext(presenter);
+
+        assertTrue("a live room song is never seeked to the live edge: " + playerCalls,
+                playerCalls.isEmpty());
+        t.only("skip");
+    }
+
+    @Test
     public void hostSkipWithoutAClientIsHarmless() throws Exception {
         room.hostSkip();
 
@@ -466,6 +488,38 @@ public class JukeboxRoomTest {
         });
         t.open();
         idleMainLooper();
+    }
+
+    /** A player 60 s behind the live edge of its live song; records every other call. */
+    private static PlaybackView liveEdgePlayer(List<String> calls) {
+        return (PlaybackView) Proxy.newProxyInstance(PlaybackView.class.getClassLoader(),
+                new Class<?>[]{PlaybackView.class}, (proxy, method, args) -> {
+                    String name = method.getName();
+                    if ("getDurationMs".equals(name)) {
+                        return 120_000L;
+                    }
+                    if ("getPositionMs".equals(name)) {
+                        return 60_000L;
+                    }
+                    Class<?> type = method.getReturnType();
+                    if (type == int.class) {
+                        return 0;
+                    }
+                    if (type == boolean.class) {
+                        return false;
+                    }
+                    if (type == float.class) {
+                        return 1f;
+                    }
+                    calls.add(name);
+                    return null;
+                });
+    }
+
+    private static void currentVideoIs(PlaybackPresenter presenter, Video video) throws Exception {
+        Field videoField = PlaybackPresenter.class.getDeclaredField("mVideo");
+        videoField.setAccessible(true);
+        videoField.set(presenter, new WeakReference<>(video));
     }
 
     private static boolean logged(String fragment) {
