@@ -383,6 +383,19 @@ public class JukeboxRoomTest {
     }
 
     @Test
+    public void hostSkipOnInactiveRoomWithLiveClientSendsNothing() throws Exception {
+        hostingTv();
+        play("s1", JukeboxRoomClientTest.V1);
+        setField(room, "mActive", false);
+        ShadowLog.clear();
+
+        room.hostSkip();
+
+        assertEquals(0, t.count("skip"));
+        assertTrue(logged("skip not sent: room inactive"));
+    }
+
+    @Test
     public void nextWithoutARoomSongSendsNothing() throws Exception {
         PlaybackPresenter presenter = hostingTv();
         assertTrue(room.isActive());
