@@ -69,10 +69,12 @@ easy-to-re-apply hunk.
   through untouched. The client decides and sends under its own lock: nothing leaves for a
   stopped client, without a song, in a joined room (another TV is the host) or on a dead
   socket (each logged, never the token), and `stop()` unregisters the listener. One frame
-  per press burst: a press within `JukeboxRoomClient.SKIP_PRESS_WINDOW_MS` (1.2 s) of the
-  previous one is a key repeat, whichever route it came by (remote key, media session,
-  gamepad), and only re-arms the window, so a held key sends one skip however long it is
-  held. Previous is unchanged.
+  per press burst: `VideoPlayerGlue` and `PlaybackActivity` drop key repeats directly
+  (`repeatCount > 0` on gamepad R1), and a press within
+  `JukeboxRoomClient.SKIP_PRESS_WINDOW_MS` (500 ms) of the previous one is treated as a
+  key repeat on routes without a repeat count and re-arms the sliding window, so a held
+  key sends one skip however long it is held while deliberate presses 600 ms apart each
+  send a frame. Previous is unchanged.
 - Server protocol summary (authoritative copy): create `POST {origin}/api/rooms` →
   `{"room":"<22-char>","code":"<6-char>"}`; state check `GET {origin}/api/r/{room}/state`;
   WebSocket `{ws|wss}://.../api/r/{room}/ws`; client sends `bridge-hello`/`next`/`skip`/`playing`/`ping`;

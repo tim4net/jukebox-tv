@@ -21,10 +21,11 @@ import org.robolectric.RuntimeEnvironment;
 import static org.junit.Assert.*;
 
 /**
- * The remote's NEXT key reaches the room listener exactly once per press.
- * {@link VideoPlayerGlue#onKey} lets a single ACTION_DOWN through and drops the key
- * repeats Android sends while the key is held; the glue's next() runs the real
- * {@link PlaybackPresenter} chain that hands the press to {@link JukeboxMode}.
+ * The remote's {@code KEYCODE_MEDIA_NEXT} key reaches the room listener exactly once per
+ * press through the glue route. {@link VideoPlayerGlue#onKey} lets a single ACTION_DOWN
+ * through and drops the key repeats Android sends while that key is held; the glue's
+ * {@code next()} runs the real {@link PlaybackPresenter} chain into {@link JukeboxMode}.
+ * Gamepad R1 goes through {@code PlaybackActivity.onKeyDown} instead and is tested there.
  */
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 28)

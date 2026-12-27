@@ -120,12 +120,14 @@ public class JukeboxRoomClient {
      */
     private static final long END_MARGIN_MS = 2_000L;
     /**
-     * NEXT presses closer together than this are one press. Android repeats a held key
-     * after an initial delay (up to 1 s, the accessibility touch-and-hold setting) and
-     * then about every 50 ms, and every such repeat re-arms the window: a held key sends
-     * one skip however long it is held, and a press after the window sends the next.
+     * NEXT presses closer together than this are one press (backstop for routes that
+     * carry no key repeat count; {@code VideoPlayerGlue} and {@code PlaybackActivity}
+     * drop repeats directly). Android's default initial key-repeat delay is 400 ms and
+     * repeats then arrive about every 50 ms, so each swallowed repeat re-arms this 500 ms
+     * sliding window: a held key sends one skip however long it is held, while deliberate
+     * presses 600 ms apart each send a frame.
      */
-    static final long SKIP_PRESS_WINDOW_MS = 1_200L;
+    static final long SKIP_PRESS_WINDOW_MS = 500L;
 
     /**
      * True when {@code posMs} is inside the last {@link #END_MARGIN_MS} of a

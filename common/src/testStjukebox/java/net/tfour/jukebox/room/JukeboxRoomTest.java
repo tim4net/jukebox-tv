@@ -49,8 +49,8 @@ public class JukeboxRoomTest {
     static final String JOINED_ROOM = "joinedroomid1234567890";
     /** Joined from parts so no token-shaped literal is ever in the tree. */
     static final String TOKEN = "unit" + "-test" + "-bridge";
-    /** Android's key repeat: first repeat after ~500 ms, then one every ~50 ms. */
-    static final long KEY_REPEAT_DELAY_MS = 500L;
+    /** Android's default key repeat: first repeat after 400 ms, then one every ~50 ms. */
+    static final long KEY_REPEAT_DELAY_MS = 400L;
     static final long KEY_REPEAT_PERIOD_MS = 50L;
     static final long FIRST_PRESS_AT_MS = 10_000L;
 
@@ -311,10 +311,22 @@ public class JukeboxRoomTest {
 
         nowMs = FIRST_PRESS_AT_MS + 8_000L + JukeboxRoomClient.SKIP_PRESS_WINDOW_MS;
         pressNext(presenter);
-        nowMs += 1_000L;
+        nowMs += 450L;
         pressNext(presenter);
-        assertEquals("a remote whose first repeat comes after 1 s (the accessibility maximum)"
-                + " sends no second frame either", 2, t.count("skip"));
+        assertEquals("a repeat within the ~400-500 ms initial key-repeat delay sends no second frame",
+                2, t.count("skip"));
+    }
+
+    @Test
+    public void twoNextPresses600MsApartSendTwoFrames() throws Exception {
+        PlaybackPresenter presenter = hostingTv();
+        play("s1", JukeboxRoomClientTest.V1);
+
+        pressNext(presenter);
+        nowMs += 600L;
+        pressNext(presenter);
+
+        assertEquals("two deliberate presses 600 ms apart send two skip frames", 2, t.count("skip"));
     }
 
     @Test

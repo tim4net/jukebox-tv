@@ -99,7 +99,9 @@ public class PlaybackActivity extends LeanbackActivity {
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
         if (keyCode == KeyEvent.KEYCODE_BUTTON_R1) {
-            mPlaybackFragment.skipToNext();
+            if (event.getRepeatCount() == 0) {
+                mPlaybackFragment.skipToNext();
+            }
             return true;
         } else if (keyCode == KeyEvent.KEYCODE_BUTTON_L1) {
             mPlaybackFragment.skipToPrevious();
