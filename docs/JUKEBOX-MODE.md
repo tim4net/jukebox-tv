@@ -69,12 +69,17 @@ easy-to-re-apply hunk.
   through untouched. The client decides and sends under its own lock: nothing leaves for a
   stopped client, without a song, in a joined room (another TV is the host) or on a dead
   socket (each logged, never the token), and `stop()` unregisters the listener. One frame
-  per press burst: `VideoPlayerGlue` and `PlaybackActivity` drop key repeats directly
-  (`repeatCount > 0` on gamepad R1), and a press within
-  `JukeboxRoomClient.SKIP_PRESS_WINDOW_MS` (500 ms) of the previous one is treated as a
-  key repeat on routes without a repeat count and re-arms the sliding window, so a held
-  key sends one skip however long it is held while deliberate presses 600 ms apart each
-  send a frame. Previous is unchanged.
+  per press burst: while a jukebox room is active (`JukeboxMode.isRoomActive()`),
+  `PlaybackActivity` drops gamepad R1 key repeats (`repeatCount > 0`) and
+  `PlaybackFragment`'s `MediaSessionConnector.MediaButtonEventHandler` drops
+  `ACTION_DOWN` repeats of `KEYCODE_MEDIA_NEXT`, `KEYCODE_MEDIA_SKIP_FORWARD`, and
+  `KEYCODE_BUTTON_R1` (covering held remote NEXT keys that fall through
+  `VideoPlayerGlue`, Bluetooth/CEC keys, and background/PIP media buttons); outside a
+  room and in other flavors repeat handling is unchanged. As a backstop for routes
+  without a repeat count, a press within `JukeboxRoomClient.SKIP_PRESS_WINDOW_MS`
+  (500 ms) of the previous one is treated as a key repeat and re-arms the sliding
+  window, so a held key sends one skip however long it is held while deliberate presses
+  600 ms apart each send a frame. Previous is unchanged.
 - Server protocol summary (authoritative copy): create `POST {origin}/api/rooms` →
   `{"room":"<22-char>","code":"<6-char>"}`; state check `GET {origin}/api/r/{room}/state`;
   WebSocket `{ws|wss}://.../api/r/{room}/ws`; client sends `bridge-hello`/`next`/`skip`/`playing`/`ping`;

@@ -1,5 +1,6 @@
 package com.liskovsoft.smartyoutubetv2.tv.ui.playback;
 
+import android.content.Intent;
 import android.media.session.PlaybackState;
 import android.os.Build.VERSION;
 import android.os.Bundle;
@@ -50,6 +51,7 @@ import com.liskovsoft.sharedutils.helpers.Helpers;
 import com.liskovsoft.sharedutils.mylogger.Log;
 import com.liskovsoft.smartyoutubetv2.common.app.models.data.Video;
 import com.liskovsoft.smartyoutubetv2.common.app.models.data.VideoGroup;
+import com.liskovsoft.smartyoutubetv2.common.app.models.playback.JukeboxMode;
 import com.liskovsoft.smartyoutubetv2.common.app.models.playback.manager.PlayerUI;
 import com.liskovsoft.smartyoutubetv2.common.app.models.playback.ui.ChatReceiver;
 import com.liskovsoft.smartyoutubetv2.common.app.models.playback.ui.SeekBarSegment;
@@ -422,6 +424,7 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
             mMediaSessionConnector.setControlDispatcher(null);
             mMediaSessionConnector.setMediaMetadataProvider(null);
             mMediaSessionConnector.setQueueNavigator(null);
+            mMediaSessionConnector.setMediaButtonEventHandler(null);
             mMediaSessionConnector = null;
         }
         if (mMediaSession != null) {
@@ -665,6 +668,13 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
             public void onSkipToNext(Player player, ControlDispatcher controlDispatcher) {
                 mPlaybackPresenter.onNextClicked();
             }
+        });
+
+        mMediaSessionConnector.setMediaButtonEventHandler((player, controlDispatcher, mediaButtonEvent) -> {
+            KeyEvent event = mediaButtonEvent != null
+                    ? mediaButtonEvent.getParcelableExtra(Intent.EXTRA_KEY_EVENT)
+                    : null;
+            return JukeboxMode.isNextKeyRepeatInRoom(event);
         });
 
         // Fix exoplayer pause when switching AFR. The code seems buggy.
