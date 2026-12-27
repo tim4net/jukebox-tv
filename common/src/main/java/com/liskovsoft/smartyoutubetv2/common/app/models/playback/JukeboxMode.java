@@ -57,6 +57,24 @@ public final class JukeboxMode {
     }
 
     /**
+     * True while a jukebox room is active and {@code event} is an {@code ACTION_DOWN}
+     * repeat of a skip-next key ({@code KEYCODE_MEDIA_NEXT},
+     * {@code KEYCODE_MEDIA_SKIP_FORWARD}, or {@code KEYCODE_BUTTON_R1}). Outside a room
+     * and in other flavors ({@code sRoomActive} false), always returns false.
+     */
+    public static boolean isNextKeyRepeatInRoom(KeyEvent event) {
+        if (!sRoomActive || event == null
+                || event.getAction() != KeyEvent.ACTION_DOWN
+                || event.getRepeatCount() <= 0) {
+            return false;
+        }
+        int keyCode = event.getKeyCode();
+        return keyCode == KeyEvent.KEYCODE_MEDIA_NEXT
+                || keyCode == KeyEvent.KEYCODE_MEDIA_SKIP_FORWARD
+                || keyCode == KeyEvent.KEYCODE_BUTTON_R1;
+    }
+
+    /**
      * True while SmartTube auto-advance (autoplay of next/suggested/related videos,
      * end-of-video advance) must be blocked so the player never plays a non-room
      * video on its own. This holds for the whole time a room is active, not only
