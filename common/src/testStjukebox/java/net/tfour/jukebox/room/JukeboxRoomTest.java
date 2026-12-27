@@ -356,9 +356,18 @@ public class JukeboxRoomTest {
 
     @Test
     public void hostSkipWithoutAClientIsHarmless() throws Exception {
+        ShadowLog.clear();
         room.hostSkip();
 
         assertEquals(0, t.count("skip"));
+        assertTrue(logged("skip not sent: room inactive"));
+
+        ShadowLog.clear();
+        setField(room, "mActive", true);
+        room.hostSkip();
+
+        assertEquals(0, t.count("skip"));
+        assertTrue(logged("skip not sent: room inactive"));
     }
 
     @Test
@@ -547,6 +556,12 @@ public class JukeboxRoomTest {
         Field field = owner.getDeclaredField(name);
         field.setAccessible(true);
         field.set(null, value);
+    }
+
+    private static void setField(Object target, String name, Object value) throws Exception {
+        Field field = target.getClass().getDeclaredField(name);
+        field.setAccessible(true);
+        field.set(target, value);
     }
 
     private static void runAll(List<Runnable> queue) {
