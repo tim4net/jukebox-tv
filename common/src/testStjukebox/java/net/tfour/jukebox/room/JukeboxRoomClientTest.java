@@ -6,6 +6,7 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
+import org.robolectric.shadows.ShadowLog;
 
 import java.io.IOException;
 import java.lang.reflect.Modifier;
@@ -672,5 +673,85 @@ public class JukeboxRoomClientTest {
         t.msg(play("s2", V2)); // the updated snapshot's song still opens on its own play
         assertEquals(java.util.Arrays.asList(V2), rec.plays);
         assertFalse(c.isSongFromState());
+    }
+
+    static String stateAt(String songId, String videoId, long startedAtMs, long serverNowMs) {
+        return "{\"t\":\"state\",\"room\":\"room1\",\"now\":" + serverNowMs
+                + ",\"nowPlaying\":{\"songId\":\"" + songId + "\",\"videoId\":\"" + videoId
+                + "\",\"title\":\"T " + songId + "\",\"startedAt\":" + startedAtMs
+                + ",\"paused\":false,\"durationMs\":267500},\"queue\":[],\"listeners\":1}";
+    }
+
+    @Test
+    public void laggingSnapshotIsRejectedWithoutAdoptingSongOrClobberingPosition() {
+        ShadowLog.clear();
+        c.start(); t.open();
+        long t1 = 1_700_000_000_000L;
+        long t2 = t1 + 150_000L;
+        t.msg(stateAt("s1", V1, t1, t1 + 5_000L));
+        t.msg(stateAt("s2", V2, t2, t2 + 5_000L));
+        assertEquals(V2, c.getCurrentVideoId());
+
+        // Older different song: rejected before position capture, adoption, or listener update.
+        t.msg(stateAt("s1", V1, t1, t1 + 10_000L));
+        assertEquals(V2, c.getCurrentVideoId());
+        assertEquals("s2", c.getCurrentSongId());
+        assertEquals("T s2", rec.np);
+        assertTrue("current song position survives lagging snapshot", c.roomPositionMs(V2) >= 0L);
+        assertEquals("lagging snapshot position is not recorded", -1L, c.roomPositionMs(V1));
+        boolean sawLog = false;
+        for (ShadowLog.LogItem item : ShadowLog.getLogs()) {
+            if ("JukeboxRoom".equals(item.tag) && item.msg != null && item.msg.contains("lagging snapshot")) {
+                sawLog = true;
+                break;
+            }
+        }
+        assertTrue("rejection must be logged under JukeboxRoom", sawLog);
+
+        // Same song (equal or smaller startedAt) and non-positive startedAt keep existing behavior.
+        t.msg(stateAt("s2", V2, t2, t2 + 10_000L));
+        assertEquals(V2, c.getCurrentVideoId());
+        t.msg(stateAt("s2", V2, t1, t2 + 11_000L)); // same songId, older startedAt -> accepted & updates position
+        assertTrue("same-song snapshot updates room position", c.roomPositionMs(V2) >= 150_000L);
+        // Restore t2, then verify zero startedAt on same song neither rejects nor clears t2.
+        t.msg(stateAt("s2", V2, t2, t2 + 12_000L));
+        t.msg(stateAt("s2", V2, 0L, t2 + 13_000L));
+        t.msg(stateAt("s1", V1, t1, t1 + 10_000L)); // still rejected against t2
+        assertEquals(V2, c.getCurrentVideoId());
+
+        // Equal startedAt for a different song is not older -> accepted.
+        t.msg(stateAt("s2b", V1, t2, t2 + 13_500L));
+        assertEquals("s2b", c.getCurrentSongId());
+
+        // Different song with zero or missing startedAt is unknown -> accepted and resets startedAt.
+        t.msg(stateAt("s3", V1, 0L, t2 + 14_000L));
+        assertEquals("s3", c.getCurrentSongId());
+        t.msg(stateAt("s1", V1, t1, t1 + 20_000L)); // s3 had unknown startedAt, so s1 is accepted
+        assertEquals("s1", c.getCurrentSongId());
+    }
+
+    @Test
+    public void playSongLearnsStartedAtFromOwnSnapshotAndResetsOnNewPlay() {
+        c.start(); t.open();
+        long t1 = 1_700_000_000_000L;
+        long t2 = t1 + 150_000L;
+        long t3 = t2 + 150_000L;
+
+        // Play-sourced s2 ignores a different song's snapshot startedAt, learns its own, then rejects older s1.
+        t.msg(play("s2", V2));
+        t.msg(stateAt("s3", V1, t3, t3 + 5_000L)); // different song while play-sourced: must not set s2's startedAt to t3
+        assertEquals("s2", c.getCurrentSongId());
+        t.msg(stateAt("s2", V2, t2, t2 + 5_000L)); // own snapshot: accepted and learns t2
+        assertTrue(c.roomPositionMs(V2) >= 0L);
+        t.msg(stateAt("s1", V1, t1, t1 + 5_000L)); // lagging s1 rejected: V2 position preserved
+        assertEquals("s2", c.getCurrentSongId());
+        assertTrue(c.roomPositionMs(V2) >= 0L);
+        assertEquals(-1L, c.roomPositionMs(V1));
+
+        // Authoritative play for a new song resets startedAt so a subsequent snapshot after it ends is not blocked.
+        t.msg(play("s3", V1));
+        c.songEnded(V1);
+        t.msg(stateAt("s4", V2, t1, t1 + 5_000L));
+        assertEquals("s4", c.getCurrentSongId());
     }
 }
