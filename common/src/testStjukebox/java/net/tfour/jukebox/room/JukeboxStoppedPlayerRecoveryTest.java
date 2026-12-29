@@ -736,11 +736,7 @@ public class JukeboxStoppedPlayerRecoveryTest {
         ActivityController<Activity> join = joinScreenOnTop();
         Shadows.shadowOf(Looper.getMainLooper()).idle();
 
-        playerStopsWithoutPausing();
-
-        runFor(2 * TICK_MS);
-        assertEquals(Arrays.asList(V1), opened);
-        wired.onVideoLoaded(Video.from(V1));
+        spendOneWatchdogReopen();
         theSongReallyPlaysAgain();
         runFor(3 * TICK_MS);
         assertEquals("a playing song is never reopened", Arrays.asList(V1), opened);
@@ -749,6 +745,51 @@ public class JukeboxStoppedPlayerRecoveryTest {
 
         theSongStallsAgain();
         spendTheWholeWatchdogBudget();
+
+        join.pause().stop().destroy();
+    }
+
+    /**
+     * A backward playhead move (e.g. seek back) is not a freeze and must not
+     * count as forward progress: it breaks any prior forward streak without
+     * reopening, and updates the sampled position so two subsequent forward
+     * ticks from the new lower position still reset the budget.
+     */
+    @Test
+    public void backwardPlayheadMoveNeitherFreezesNorResetsWatchdogBudget() throws Exception {
+        ActivityController<Activity> join = joinScreenOnTop();
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+
+        spendOneWatchdogReopen();
+        playing[0] = true;
+        positionMs[0] = 60_000L;
+        runFor(TICK_MS); // first sample at 60 s
+        positionMs[0] = 65_000L;
+        runFor(TICK_MS); // 1st forward tick (progress = 1)
+        assertFalse("one forward tick must not reset the budget",
+                logged("JukeboxPopup", "reopen budget reset for " + V1));
+
+        // Two backward ticks spanning WATCHDOG_FROZEN_MS (10 s) from the last forward sample:
+        // must neither trigger a frozen-playhead reopen nor count toward the reset.
+        positionMs[0] = 50_000L;
+        runFor(TICK_MS);
+        positionMs[0] = 45_000L;
+        runFor(TICK_MS);
+        assertEquals("backward movement must not reopen as frozen", Arrays.asList(V1), opened);
+        assertFalse("backward movement must not reset the budget",
+                logged("JukeboxPopup", "reopen budget reset for " + V1));
+
+        // Forward movement from the new lower position (still below 65 s): one tick is not
+        // enough (the backward move broke the streak), two ticks reset the budget.
+        positionMs[0] = 55_000L;
+        runFor(TICK_MS);
+        assertFalse("backward move must have reset the prior forward streak",
+                logged("JukeboxPopup", "reopen budget reset for " + V1));
+        positionMs[0] = 60_000L;
+        runFor(TICK_MS);
+        assertEquals("advancing after a backward seek must not reopen", Arrays.asList(V1), opened);
+        assertTrue("two forward ticks after a backward seek must reset the budget",
+                logged("JukeboxPopup", "reopen budget reset for " + V1 + " (1 spent)"));
 
         join.pause().stop().destroy();
     }
@@ -833,6 +874,13 @@ public class JukeboxStoppedPlayerRecoveryTest {
     private void playerStopsWithoutPausing() {
         playing[0] = false;
         playWhenReady[0] = true;
+    }
+
+    private void spendOneWatchdogReopen() {
+        playerStopsWithoutPausing();
+        runFor(2 * TICK_MS);
+        assertEquals(Arrays.asList(V1), opened);
+        wired.onVideoLoaded(Video.from(V1));
     }
 
     private void spendTheWholeWatchdogBudget() {

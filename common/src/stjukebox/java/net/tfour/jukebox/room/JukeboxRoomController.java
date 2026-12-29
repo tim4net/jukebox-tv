@@ -1110,11 +1110,9 @@ public class JukeboxRoomController extends BasePlayerController implements Jukeb
             samplePlayhead(roomVideoId, posMs, now); // first sample after arming or a reopen: proves nothing yet
             return null;
         }
-        if (posMs != mWatchdogSamplePosMs) {
-            mWatchdogProgressTicks = posMs > mWatchdogSamplePosMs
-                    ? Math.min(mWatchdogProgressTicks + 1, WATCHDOG_PROGRESS_TICKS) : 0;
-            if (mWatchdogProgressTicks >= WATCHDOG_PROGRESS_TICKS
-                    && (mWatchdogReopens > 0 || mWatchdogBudgetLoggedVideoId != null)) {
+        if (posMs > mWatchdogSamplePosMs) {
+            mWatchdogProgressTicks = Math.min(mWatchdogProgressTicks + 1, WATCHDOG_PROGRESS_TICKS);
+            if (mWatchdogProgressTicks >= WATCHDOG_PROGRESS_TICKS && mWatchdogReopens > 0) {
                 JukeboxLog.i(LOG_TAG, "watchdog: playhead moving again (" + mWatchdogSamplePosMs
                         + "ms -> " + posMs + "ms), reopen budget reset for " + roomVideoId
                         + " (" + mWatchdogReopens + " spent)");
@@ -1125,6 +1123,10 @@ public class JukeboxRoomController extends BasePlayerController implements Jukeb
             return null;
         }
         mWatchdogProgressTicks = 0;
+        if (posMs < mWatchdogSamplePosMs) {
+            samplePlayhead(roomVideoId, posMs, now);
+            return null;
+        }
         long stuckMs = now - mWatchdogSampleAtMs;
         if (stuckMs < WATCHDOG_FROZEN_MS) {
             return null;
