@@ -1096,8 +1096,8 @@ public class JukeboxRoomController extends BasePlayerController implements Jukeb
      *         is frozen. A playhead that keeps moving for
      *         {@link #WATCHDOG_PROGRESS_TICKS} ticks of the same song proves
      *         the reopen recovered — the watchdog's reopen budget starts
-     *         over, so a later stall of the same song is a new stall (Tim's
-     *         review of #57: the budget used to reset only when the room
+     *         over, so a later stall of the same song is a new stall (#57:
+     *         the budget used to reset only when the room
      *         moved on to another song). One move right after a reopen is
      *         not proof: it may be the reopen's own seek landing, and a song
      *         that only nudges after every reopen must stay bounded.

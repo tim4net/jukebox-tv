@@ -205,7 +205,7 @@ public class JukeboxStoppedPlayerRecoveryTest {
         // every open on Rx's bounded IO pool; once that pool saturates, its
         // CallerRunsPolicy runs the fetch on the Robolectric main thread,
         // which blocks on the format lock held by a stuck fetch — and the
-        // whole suite hangs (Tim's review of #57; reproduced with a thread
+        // whole suite hangs (#57; reproduced with a thread
         // dump). The format loader is not what these tests exercise.
         listeners.removeIf(listener -> !(listener instanceof JukeboxRoomController));
         listeners.add(recorder);
@@ -664,7 +664,7 @@ public class JukeboxStoppedPlayerRecoveryTest {
     }
 
     /**
-     * Tim's review of #57: the 2-reopen budget must come back once the
+     * #57: the 2-reopen budget must come back once the
      * recovered song really plays again — the playhead keeps moving across
      * two consecutive ticks of the same song. A later stall of that song is
      * a new stall, not the old one, and gets its own budget.
