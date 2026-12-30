@@ -13,6 +13,7 @@ import androidx.fragment.app.Fragment;
 
 import com.liskovsoft.sharedutils.helpers.Helpers;
 import com.liskovsoft.sharedutils.mylogger.Log;
+import com.liskovsoft.smartyoutubetv2.common.app.models.playback.JukeboxMode;
 import com.liskovsoft.smartyoutubetv2.common.app.models.playback.manager.PlayerEngine;
 import com.liskovsoft.smartyoutubetv2.common.app.presenters.AppDialogPresenter;
 import com.liskovsoft.smartyoutubetv2.common.app.views.PlaybackView;
@@ -99,7 +100,9 @@ public class PlaybackActivity extends LeanbackActivity {
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
         if (keyCode == KeyEvent.KEYCODE_BUTTON_R1) {
-            mPlaybackFragment.skipToNext();
+            if (!JukeboxMode.isNextKeyRepeatInRoom(event)) {
+                mPlaybackFragment.skipToNext();
+            }
             return true;
         } else if (keyCode == KeyEvent.KEYCODE_BUTTON_L1) {
             mPlaybackFragment.skipToPrevious();

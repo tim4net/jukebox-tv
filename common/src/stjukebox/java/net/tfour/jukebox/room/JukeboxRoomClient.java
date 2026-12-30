@@ -50,6 +50,11 @@ public class JukeboxRoomClient {
         void put(String key, String value);
     }
 
+    /** Monotonic time; {@link SystemClock#elapsedRealtime()} outside tests. */
+    public interface Clock {
+        long elapsedRealtime();
+    }
+
     public interface Listener {
         void onRoomReady(String room, String code, String joinUrl);
         void onPlay(String songId, String videoId, String title);
@@ -114,6 +119,15 @@ public class JukeboxRoomClient {
      * room estimate, play-end, and the pending-seek fallback all use.
      */
     private static final long END_MARGIN_MS = 2_000L;
+    /**
+     * NEXT presses closer together than this are one press (backstop for routes that
+     * carry no key repeat count; {@code VideoPlayerGlue} and {@code PlaybackActivity}
+     * drop repeats directly). Android's default initial key-repeat delay is 400 ms and
+     * repeats then arrive about every 50 ms, so each swallowed repeat re-arms this 500 ms
+     * sliding window: a held key sends one skip however long it is held, while deliberate
+     * presses 600 ms apart each send a frame.
+     */
+    static final long SKIP_PRESS_WINDOW_MS = 500L;
 
     /**
      * True when {@code posMs} is inside the last {@link #END_MARGIN_MS} of a
@@ -205,6 +219,9 @@ public class JukeboxRoomClient {
     /** Playhead passed with the pending "ended", so a reconnect retry logs it. */
     private long mPendingEndPositionMs = -1L;
     private boolean mAwaitPlayAfterReconnect;
+    /** elapsedRealtime() of the NEXT press that last sent a skip or re-armed its window. */
+    private long mLastNextPressAtMs = -SKIP_PRESS_WINDOW_MS;
+    private Clock mClock = SystemClock::elapsedRealtime;
 
     public JukeboxRoomClient(String origin, Transport transport, Http http, Scheduler scheduler,
                              Store store, Listener listener, String token) {
@@ -437,6 +454,37 @@ public class JukeboxRoomClient {
         }
     }
 
+    /**
+     * Asks the server to advance past the current song (the host's skip), for a NEXT
+     * press on the hosting TV's remote. Decided and sent under this lock: a concurrent
+     * stop, join or state change cannot let a frame through. Sent only while this client
+     * is running with a current song, in a room the TV created, on a live socket, and
+     * only once per press burst (see {@link #SKIP_PRESS_WINDOW_MS}). Every refusal is
+     * logged, never with the token.
+     */
+    public synchronized void skip() {
+        long now = mClock.elapsedRealtime();
+        if (now - mLastNextPressAtMs < SKIP_PRESS_WINDOW_MS) {
+            mLastNextPressAtMs = now;
+            JukeboxLog.i(LOG_TAG, "skip not sent: key repeat");
+            return;
+        }
+        if (!mRunning || mCurrentSongId == null) {
+            JukeboxLog.i(LOG_TAG, "skip not sent: no room song");
+            return;
+        }
+        if (isJoinedRoom()) {
+            JukeboxLog.i(LOG_TAG, "skip not sent: joined room (this TV is not its host)");
+            return;
+        }
+        if (!mConnected || !mTransport.send(JukeboxProtocol.skip(mToken))) {
+            JukeboxLog.i(LOG_TAG, "skip not sent: socket down");
+            return;
+        }
+        mLastNextPressAtMs = now;
+        JukeboxLog.i(LOG_TAG, "skip sent");
+    }
+
     /** Reports playback state on load/play/pause; ignored unless videoId is the current song. */
     public synchronized void reportPlaying(String videoId, Integer durationSec, Integer positionSec, String state) {
         if (!isCurrentSongLocked(videoId)) {
@@ -483,6 +531,11 @@ public class JukeboxRoomClient {
      */
     void setDuringPositionPublishForTests(Runnable hook) {
         mDuringPositionPublishForTests = hook;
+    }
+
+    /** Test-only, per instance: the monotonic clock the skip window is measured on. */
+    synchronized void setClockForTests(Clock clock) {
+        mClock = clock;
     }
 
     /** True while the current song id came from a "state" snapshot, not a "play" (lock-free). */

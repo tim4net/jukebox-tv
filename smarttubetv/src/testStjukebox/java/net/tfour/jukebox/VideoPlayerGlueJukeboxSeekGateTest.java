@@ -67,46 +67,48 @@ public class VideoPlayerGlueJukeboxSeekGateTest {
         }
     }
 
+    /** Ignores everything the glue reports; tests override only what they watch. */
+    static class NoOpListener implements VideoPlayerGlue.OnActionClickedListener {
+        @Override
+        public void onPrevious() {
+        }
+
+        @Override
+        public void onNext() {
+        }
+
+        @Override
+        public void onPlay() {
+        }
+
+        @Override
+        public void onPause() {
+        }
+
+        @Override
+        public void onAction(int actionId, int actionIndex) {
+        }
+
+        @Override
+        public void onLongAction(int actionId, int actionIndex) {
+        }
+
+        @Override
+        public void onTopEdgeFocused() {
+        }
+
+        @Override
+        public boolean onKeyDown(int keyCode) {
+            return false;
+        }
+    }
+
     @Before
     public void setUp() {
         JukeboxMode.setRoomActive(false);
         JukeboxMode.setSongSet(false);
         adapter = new RecordingAdapter();
-        glue = new VideoPlayerGlue(RuntimeEnvironment.getApplication(), adapter,
-                new VideoPlayerGlue.OnActionClickedListener() {
-                    @Override
-                    public void onPrevious() {
-                    }
-
-                    @Override
-                    public void onNext() {
-                    }
-
-                    @Override
-                    public void onPlay() {
-                    }
-
-                    @Override
-                    public void onPause() {
-                    }
-
-                    @Override
-                    public void onAction(int actionId, int actionIndex) {
-                    }
-
-                    @Override
-                    public void onLongAction(int actionId, int actionIndex) {
-                    }
-
-                    @Override
-                    public void onTopEdgeFocused() {
-                    }
-
-                    @Override
-                    public boolean onKeyDown(int keyCode) {
-                        return false;
-                    }
-                });
+        glue = new VideoPlayerGlue(RuntimeEnvironment.getApplication(), adapter, new NoOpListener());
     }
 
     @After
