@@ -51,12 +51,38 @@ easy-to-re-apply hunk.
   browse UI completely untouched. The room keeps running after the activity is left.
 - **Known race (accepted):** upstream autoplay may briefly start a suggestion after a song ends
   before the room's next `play` arrives — the room play wins (it opens over whatever is playing).
-- **Bridge token (open item):** if the server sets `BRIDGE_TOKEN`, the TV must send it in
-  `bridge-hello`/`next`/`playing`. It is kept in `jukebox_bridge_token` (currently **empty**);
-  a real token must never be committed.
+- **Bridge token:** if the server sets `BRIDGE_TOKEN`, the TV must send it in
+  `bridge-hello`/`skip`/`playing`. It is read from `jukebox_bridge_token`, committed
+  **empty** (pinned by `BridgeTokenTest` and `scripts/check-no-bridge-token.sh`). Only the
+  stjukebox **release** build overrides it: `common/build.gradle` generates a release-only
+  resource from the `JUKEBOX_BRIDGE_TOKEN` environment variable (never a `-P` property, which
+  process lists and build scans would show).
+  Debug builds, unit tests and a release build without the variable keep the empty token.
+- **Remote NEXT = host skip (2510):** while the TV hosts its own room (`isJoinedRoom()`
+  false), the room is active and a song is set, NEXT on the Fire TV remote sends one
+  `{"t":"skip","token":T}` frame on the bridge-hello'd socket (`JukeboxRoomClient.skip()`);
+  the server advances and its next `play` opens the new song. Every NEXT route (the glue's
+  skip-next key, the media session's skip-to-next, the player's next button) ends in
+  `PlaybackPresenter.onNextClicked()`, where `VideoLoaderController` hands the press to the
+  `JukeboxMode` next-press listener that `JukeboxRoom.start()` registers — `common/main`
+  never references the flavor, and `VideoStateController.onNextClicked()` hands the press
+  through untouched. The client decides and sends under its own lock: nothing leaves for a
+  stopped client, without a song, in a joined room (another TV is the host) or on a dead
+  socket (each logged, never the token), and `stop()` unregisters the listener. One frame
+  per press burst: while a jukebox room is active (`JukeboxMode.isRoomActive()`),
+  `PlaybackActivity` drops gamepad R1 key repeats (`repeatCount > 0`) and
+  `PlaybackFragment`'s `MediaSessionConnector.MediaButtonEventHandler` drops
+  `ACTION_DOWN` repeats of `KEYCODE_MEDIA_NEXT`, `KEYCODE_MEDIA_SKIP_FORWARD`, and
+  `KEYCODE_BUTTON_R1` (covering held remote NEXT keys that fall through
+  `VideoPlayerGlue`, Bluetooth/CEC keys, and background/PIP media buttons); outside a
+  room and in other flavors repeat handling is unchanged. As a backstop for routes
+  without a repeat count, a press within `JukeboxRoomClient.SKIP_PRESS_WINDOW_MS`
+  (500 ms) of the previous one is treated as a key repeat and re-arms the sliding
+  window, so a held key sends one skip however long it is held while deliberate presses
+  600 ms apart each send a frame. Previous is unchanged.
 - Server protocol summary (authoritative copy): create `POST {origin}/api/rooms` →
   `{"room":"<22-char>","code":"<6-char>"}`; state check `GET {origin}/api/r/{room}/state`;
-  WebSocket `{ws|wss}://.../api/r/{room}/ws`; client sends `bridge-hello`/`next`/`playing`/`ping`;
+  WebSocket `{ws|wss}://.../api/r/{room}/ws`; client sends `bridge-hello`/`next`/`skip`/`playing`/`ping`;
   server sends `bridge-ack`, `play` (after ack if something is playing, and after every advance),
   `state`, `pong`, `error`, `closed`; `videoId` must match `^[A-Za-z0-9_-]{11}$` (others are
   ignored); phone join URL `{origin}/r/{room}`.

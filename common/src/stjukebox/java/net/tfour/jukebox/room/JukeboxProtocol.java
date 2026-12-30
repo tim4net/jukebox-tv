@@ -18,6 +18,7 @@ import java.util.Set;
  *   {"t":"playing","token":T,"songId":S,"videoId":V,"durationSec":N,"positionSec":N,"state":"playing"|"paused"|"error"}
  *   {"t":"progress","token":T,"songId":S,"videoId":V,"durationSec":N,"positionSec":N}
  *   {"t":"ended","token":T,"songId":S,"videoId":V}
+ *   {"t":"skip","token":T}
  *   {"t":"ping","c":<client millis>}
  *
  * Server -> client:
@@ -34,6 +35,7 @@ public final class JukeboxProtocol {
     public static final String TYPE_PLAYING = "playing";
     public static final String TYPE_PROGRESS = "progress";
     public static final String TYPE_ENDED = "ended";
+    public static final String TYPE_SKIP = "skip";
     public static final String TYPE_PING = "ping";
     public static final String TYPE_PONG = "pong";
     public static final String TYPE_PLAY = "play";
@@ -98,6 +100,11 @@ public final class JukeboxProtocol {
         } catch (JSONException e) {
             return null;
         }
+    }
+
+    /** Host skip: advance past the current song. Carries the token only when set. */
+    public static String skip(String token) {
+        return simpleMessage(TYPE_SKIP, token);
     }
 
     public static String ping(long c) {

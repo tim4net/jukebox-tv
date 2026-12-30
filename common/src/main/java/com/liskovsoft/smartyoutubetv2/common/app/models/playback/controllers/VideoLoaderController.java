@@ -128,6 +128,10 @@ public class VideoLoaderController extends BasePlayerController {
 
     @Override
     public boolean onNextClicked() {
+        // A jukebox room song is set and the TV created the room: NEXT asks the
+        // server to advance. No-op in other flavors / with nothing to skip.
+        JukeboxMode.dispatchNextPress();
+
         if (getGeneralData().isChildModeEnabled()) {
             onPlayEnd();
         } else {
