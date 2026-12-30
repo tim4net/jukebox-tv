@@ -100,8 +100,10 @@ for (const module of Object.keys(SOURCE_ROOTS)) {
   modules[module] = { targetClasses: [], targetTests: [], changedLines: {} };
 }
 
-// Covering tests: same-basename *Test in the same package, or any test file
-// that imports the class. Test files are read once per module.
+// Covering tests: same-basename *Test in the same package, any test file
+// that imports the class, and any test file in the class's own package that
+// names it (a same-package test needs no import). Test files are read once
+// per module.
 const testFilesByModule = {};
 for (const module of Object.keys(TEST_ROOTS)) {
   testFilesByModule[module] = listTestFiles(TEST_ROOTS[module]).map((p) => ({
@@ -123,13 +125,17 @@ for (const row of status) {
   m.changedLines[fqcn] = changedLineRanges(row.path);
 
   const simple = fqcn.split(".").pop();
+  const packageDir = `${TEST_ROOTS[module]}/${fqcn.slice(0, -simple.length - 1).split(".").join("/")}/`;
+  const namesClass = new RegExp(`\\b${simple}\\b`);
   for (const t of testFilesByModule[module]) {
     const testBase = t.path.split("/").pop().replace(/\.(java|kt)$/, "");
     const importsClass = new RegExp(
       `^import\\s+${fqcn.replace(/\./g, "\\.")};`,
       "m",
     ).test(t.content);
-    if (testBase === `${simple}Test` || importsClass) {
+    const namesItFromItsPackage =
+      t.path.startsWith(packageDir) && namesClass.test(t.content);
+    if (testBase === `${simple}Test` || importsClass || namesItFromItsPackage) {
       const testFqcn = t.path
         .slice(TEST_ROOTS[module].length + 1)
         .replace(/\.(java|kt)$/, "")
