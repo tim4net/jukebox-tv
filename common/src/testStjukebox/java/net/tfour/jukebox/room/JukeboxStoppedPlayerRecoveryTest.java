@@ -205,7 +205,7 @@ public class JukeboxStoppedPlayerRecoveryTest {
         // every open on Rx's bounded IO pool; once that pool saturates, its
         // CallerRunsPolicy runs the fetch on the Robolectric main thread,
         // which blocks on the format lock held by a stuck fetch — and the
-        // whole suite hangs (Tim's review of #57; reproduced with a thread
+        // whole suite hangs (#57; reproduced with a thread
         // dump). The format loader is not what these tests exercise.
         listeners.removeIf(listener -> !(listener instanceof JukeboxRoomController));
         listeners.add(recorder);
@@ -664,6 +664,137 @@ public class JukeboxStoppedPlayerRecoveryTest {
     }
 
     /**
+     * #57: the 2-reopen budget must come back once the
+     * recovered song really plays again — the playhead keeps moving across
+     * two consecutive ticks of the same song. A later stall of that song is
+     * a new stall, not the old one, and gets its own budget.
+     */
+    @Test
+    public void watchdogBudgetResetsWhenThePlayheadMovesAgain() throws Exception {
+        ActivityController<Activity> join = joinScreenOnTop();
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+
+        playerStopsWithoutPausing();
+
+        // Spend the whole budget on the first stall (two reopens), then a third
+        // attempt is refused.
+        spendTheWholeWatchdogBudget();
+
+        // The song recovers and really plays: the playhead moves on every tick.
+        // Two moving ticks are the proof (one may be a reopen's own seek).
+        theSongReallyPlaysAgain();
+        runFor(2 * TICK_MS);
+        assertEquals("a playing song is never reopened", 2, opened.size());
+        assertFalse("one moving tick is no proof of life yet",
+                logged("JukeboxPopup", "reopen budget reset for " + V1));
+        runFor(TICK_MS);
+        assertEquals("a playing song is never reopened", 2, opened.size());
+        assertTrue("the budget reset must be logged",
+                logged("JukeboxPopup", "reopen budget reset for " + V1));
+
+        // A later stall of the same song is a new stall: reopen 1/2 again.
+        theSongStallsAgain();
+        runFor(2 * TICK_MS);
+        assertEquals("a new stall after a real recovery reopens again", 3, opened.size());
+        assertTrue(logged("JukeboxPopup", "watchdog: player stopped on the room song (reopen 1/2 for " + V1));
+
+        join.pause().stop().destroy();
+    }
+
+    /**
+     * The other edge of the budget reset: a playhead that only nudges once
+     * (the reopen's own seek landing) and freezes again has not recovered.
+     * The budget stays spent, so a song that only nudges after every reopen
+     * cannot reopen forever.
+     */
+    @Test
+    public void watchdogBudgetSurvivesASingleNudgeAfterTheReopen() throws Exception {
+        ActivityController<Activity> join = joinScreenOnTop();
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+
+        playerStopsWithoutPausing();
+
+        spendTheWholeWatchdogBudget();
+
+        // One nudge: audible, the playhead moves once (the seek landing)...
+        playing[0] = true;
+        positionMs[0] = V1_POS_MS;
+        runFor(TICK_MS); // first sample
+        positionMs[0] = V1_POS_MS + 1_000L;
+        runFor(TICK_MS); // one moving tick
+        // ...then frozen again on that position for good.
+        runFor(4 * TICK_MS);
+        assertEquals("a single nudge must not re-fund the budget", 2, opened.size());
+        assertFalse("no proof of life, no reset",
+                logged("JukeboxPopup", "reopen budget reset for " + V1));
+
+        join.pause().stop().destroy();
+    }
+
+    @Test
+    public void watchdogBudgetComesBackAfterASingleReopen() throws Exception {
+        ActivityController<Activity> join = joinScreenOnTop();
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+
+        spendOneWatchdogReopen();
+        theSongReallyPlaysAgain();
+        runFor(3 * TICK_MS);
+        assertEquals("a playing song is never reopened", Arrays.asList(V1), opened);
+        assertTrue("one spent reopen must come back too",
+                logged("JukeboxPopup", "reopen budget reset for " + V1 + " (1 spent)"));
+
+        theSongStallsAgain();
+        spendTheWholeWatchdogBudget();
+
+        join.pause().stop().destroy();
+    }
+
+    /**
+     * A backward playhead move (e.g. seek back) is not a freeze and must not
+     * count as forward progress: it breaks any prior forward streak without
+     * reopening, and updates the sampled position so two subsequent forward
+     * ticks from the new lower position still reset the budget.
+     */
+    @Test
+    public void backwardPlayheadMoveNeitherFreezesNorResetsWatchdogBudget() throws Exception {
+        ActivityController<Activity> join = joinScreenOnTop();
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+
+        spendOneWatchdogReopen();
+        playing[0] = true;
+        positionMs[0] = 60_000L;
+        runFor(TICK_MS); // first sample at 60 s
+        positionMs[0] = 65_000L;
+        runFor(TICK_MS); // 1st forward tick (progress = 1)
+        assertFalse("one forward tick must not reset the budget",
+                logged("JukeboxPopup", "reopen budget reset for " + V1));
+
+        // Two backward ticks spanning WATCHDOG_FROZEN_MS (10 s) from the last forward sample:
+        // must neither trigger a frozen-playhead reopen nor count toward the reset.
+        positionMs[0] = 50_000L;
+        runFor(TICK_MS);
+        positionMs[0] = 45_000L;
+        runFor(TICK_MS);
+        assertEquals("backward movement must not reopen as frozen", Arrays.asList(V1), opened);
+        assertFalse("backward movement must not reset the budget",
+                logged("JukeboxPopup", "reopen budget reset for " + V1));
+
+        // Forward movement from the new lower position (still below 65 s): one tick is not
+        // enough (the backward move broke the streak), two ticks reset the budget.
+        positionMs[0] = 55_000L;
+        runFor(TICK_MS);
+        assertFalse("backward move must have reset the prior forward streak",
+                logged("JukeboxPopup", "reopen budget reset for " + V1));
+        positionMs[0] = 60_000L;
+        runFor(TICK_MS);
+        assertEquals("advancing after a backward seek must not reopen", Arrays.asList(V1), opened);
+        assertTrue("two forward ticks after a backward seek must reset the budget",
+                logged("JukeboxPopup", "reopen budget reset for " + V1 + " (1 spent)"));
+
+        join.pause().stop().destroy();
+    }
+
+    /**
      * A host may queue the same video again as a NEW song. On a TV that is not
      * a bridge the snapshot is the only instruction, so the "already ended"
      * guard must be scoped by song id: the replay opens, while the ended song
@@ -738,6 +869,42 @@ public class JukeboxStoppedPlayerRecoveryTest {
         durationMs[0] = V1_DURATION_MS;
         playing[0] = false;
         wired.onPlayEnd();
+    }
+
+    private void playerStopsWithoutPausing() {
+        playing[0] = false;
+        playWhenReady[0] = true;
+    }
+
+    private void spendOneWatchdogReopen() {
+        playerStopsWithoutPausing();
+        runFor(2 * TICK_MS);
+        assertEquals(Arrays.asList(V1), opened);
+        wired.onVideoLoaded(Video.from(V1));
+    }
+
+    private void spendTheWholeWatchdogBudget() {
+        int before = opened.size();
+        for (int reopen = 0; reopen < 2; reopen++) {
+            runFor(2 * TICK_MS);
+            wired.onVideoLoaded(Video.from(V1));
+            playing[0] = false;
+        }
+        runFor(2 * TICK_MS);
+        assertEquals("budget spent: no third reopen for the same stall", before + 2, opened.size());
+        assertTrue(logged("JukeboxPopup", "watchdog: reopen budget exhausted for " + V1));
+    }
+
+    private void theSongReallyPlaysAgain() {
+        playing[0] = true;
+        positionMs[0] = 200_000L;
+        advanceWithClock[0] = true;
+        clockBase[0] = SystemClock.elapsedRealtime();
+    }
+
+    private void theSongStallsAgain() {
+        playing[0] = false;
+        advanceWithClock[0] = false;
     }
 
     /** Re-sources the playing s1 from a "state" snapshot (non-bridge TV setup). */
